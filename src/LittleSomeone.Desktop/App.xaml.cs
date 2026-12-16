@@ -1,46 +1,403 @@
-using System.Windows;
 using System.Drawing;
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Threading;
+using LittleSomeone.Core;
 using Forms = System.Windows.Forms;
 
 namespace LittleSomeone.Desktop;
 
 public partial class App : Application
 {
+    private static readonly TimeSpan WALK_INTERVAL = TimeSpan.FromMilliseconds(33);
+    private static readonly TimeSpan LIFE_INTERVAL = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan SAVE_INTERVAL = TimeSpan.FromMinutes(3);
+    private readonly TimeProvider TIME_PROVIDER = TimeProvider.System;
+    private readonly DispatcherTimer GAME_TIMER = new();
+    private readonly Dictionary<FURNITURE_KIND, FurnitureWindow> FURNITURE_WINDOWS = [];
+    private readonly Dictionary<FURNITURE_KIND, WorldPoint> INITIAL_FURNITURE_POSITIONS = [];
     private MainWindow _characterWindow = null!;
-    private FurnitureWindow _furnitureWindow = null!;
+    private GameSimulation _simulation = null!;
+    private SaveService? _saveService;
     private Forms.NotifyIcon? _trayIcon;
+    private WorldPoint _initialCharacterPosition;
+    private WorldPoint _lastDrawnPosition;
+    private long _lastUpdateTimestamp;
+    private long _lastSaveAttemptTimestamp;
+    private bool _isEditing;
 
     protected override void OnStartup(StartupEventArgs eventArgs)
     {
         base.OnStartup(eventArgs);
-        _characterWindow = new MainWindow();
-        _furnitureWindow = new FurnitureWindow();
-        PlaceOverlays();
-        _furnitureWindow.Show();
-        _characterWindow.Show();
-
-        Forms.ContextMenuStrip menu = new();
-        Forms.ToolStripMenuItem editItem = new("가구 배치 편집") { CheckOnClick = true };
-        editItem.CheckedChanged += (_, _) => _furnitureWindow.SetEditing(editItem.Checked);
-        menu.Items.Add(editItem);
-        menu.Items.Add("위치 되돌리기", null, (_, _) => PlaceOverlays());
-        menu.Items.Add("종료", null, (_, _) => Shutdown());
-        _trayIcon = new Forms.NotifyIcon { Icon = SystemIcons.Application, Text = "Little Someone", ContextMenuStrip = menu, Visible = true };
+        try
+        {
+            string contentPath = Path.Combine(AppContext.BaseDirectory, "Content", "Activities.json");
+            using FileStream contentStream = File.OpenRead(contentPath);
+            ActivityDefinition[] definitions = ActivityContent.Read(contentStream);
+            _saveService = new SaveService();
+            (SaveData? data, bool fromBackup) = _saveService.Load();
+            if (fromBackup && data is not null && !ConfirmRecovery(data))
+            {
+                Shutdown();
+                return;
+            }
+            StartSession(data, definitions);
+        }
+        catch (Exception exception) when (IsSaveError(exception))
+        {
+            string message = $"Little Someone을 시작할 수 없습니다.\n\n{exception.Message}\n\n저장 폴더\n{SaveService.SAVE_DIRECTORY}";
+            MessageBox.Show(message, "Little Someone", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
     }
 
     protected override void OnExit(ExitEventArgs eventArgs)
     {
+        GAME_TIMER.Stop();
         _trayIcon?.ContextMenuStrip?.Dispose();
         _trayIcon?.Dispose();
+        _saveService?.Dispose();
         base.OnExit(eventArgs);
     }
 
-    private void PlaceOverlays()
+    private void StartSession(SaveData? data, ActivityDefinition[] definitions)
     {
-        Rect workArea = SystemParameters.WorkArea;
-        _furnitureWindow.Left = Math.Max(workArea.Left, workArea.Right - _furnitureWindow.Width - 40);
-        _furnitureWindow.Top = Math.Max(workArea.Top, workArea.Bottom - _furnitureWindow.Height - 36);
-        _characterWindow.Left = Math.Max(workArea.Left, _furnitureWindow.Left - _characterWindow.Width - 24);
-        _characterWindow.Top = Math.Max(workArea.Top, workArea.Bottom - _characterWindow.Height - 36);
+        CreateOverlayWindows();
+        FurnitureState[] furniture = data?.State.Furniture ?? FurnitureState.CreateDefaults(INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.CUSHION], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BED], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BALL]);
+        FurnitureState[] fittedFurniture = furniture.Select(FitFurniture).ToArray();
+        DateTimeOffset now = TIME_PROVIDER.GetUtcNow();
+        TimeZoneInfo timeZone = TimeZoneInfo.Local;
+        if (data is null)
+        {
+            _simulation = GameSimulation.Create(now, timeZone, _initialCharacterPosition, fittedFurniture, definitions);
+        }
+        else
+        {
+            _simulation = new GameSimulation(data.State, data.LastSimulatedAtUtc, timeZone, definitions);
+            WorldPoint characterPosition = data.State.CharacterPosition;
+            if (data.State.Activity is { Stage: ACTIVITY_STAGE.ACTIVE, TargetFurnitureId: { } targetId })
+            {
+                WorldPoint oldPosition = furniture.First(item => item.Id == targetId).Position;
+                WorldPoint newPosition = fittedFurniture.First(item => item.Id == targetId).Position;
+                characterPosition = new WorldPoint(characterPosition.X + newPosition.X - oldPosition.X, characterPosition.Y + newPosition.Y - oldPosition.Y);
+            }
+            ApplyPlacement(_characterWindow.FitAnchorToWorkArea(characterPosition), fittedFurniture);
+            _simulation.AdvanceOffline(now);
+        }
+
+        TryStartActivity();
+        _lastUpdateTimestamp = TIME_PROVIDER.GetTimestamp();
+        WriteSave();
+        RenderFurniture();
+        RefreshCharacter();
+
+        _characterWindow.DragStarted += OnCharacterLiftActioned;
+        _characterWindow.DragFinished += OnCharacterDropActioned;
+        _characterWindow.Petted += OnCharacterPetActioned;
+        foreach (FurnitureWindow window in FURNITURE_WINDOWS.Values)
+        {
+            window.DragFinished += OnFurnitureDropActioned;
+        }
+        GAME_TIMER.Tick += OnGameTickActioned;
+        CreateTray();
+        GAME_TIMER.Start();
+    }
+
+    private void CreateOverlayWindows()
+    {
+        Rect area = SystemParameters.WorkArea;
+        foreach (FURNITURE_KIND kind in Enum.GetValues<FURNITURE_KIND>())
+        {
+            FurnitureWindow window = new(kind);
+            window.Left = Math.Max(area.Left, area.Right - window.Width - 36 - 136 * (int)kind);
+            window.Top = Math.Max(area.Top, area.Bottom - window.Height - 38);
+            window.Show();
+            FURNITURE_WINDOWS.Add(kind, window);
+        }
+        _characterWindow = new MainWindow { Left = Math.Max(area.Left, area.Right - 172), Top = Math.Max(area.Top, area.Bottom - 225) };
+        _characterWindow.Show();
+        _initialCharacterPosition = _characterWindow.GetAnchorPosition();
+        _lastDrawnPosition = _initialCharacterPosition;
+        foreach ((FURNITURE_KIND kind, FurnitureWindow window) in FURNITURE_WINDOWS)
+        {
+            INITIAL_FURNITURE_POSITIONS.Add(kind, FitFurniturePosition(window, window.GetAnchorPosition()));
+        }
+    }
+
+    private void CreateTray()
+    {
+        Forms.ContextMenuStrip menu = new();
+        Forms.ToolStripMenuItem edit = new("가구 배치 편집") { CheckOnClick = true };
+        Forms.ToolStripMenuItem furniture = new("가구 보관함 및 설정") { Enabled = false };
+        edit.CheckedChanged += (_, _) =>
+        {
+            foreach (FurnitureWindow window in FURNITURE_WINDOWS.Values)
+            {
+                window.CancelPointerInteraction();
+            }
+            _isEditing = edit.Checked;
+            furniture.Enabled = edit.Checked;
+            RenderFurniture();
+            if (!_isEditing)
+            {
+                UpdateTraySaveStatus();
+            }
+        };
+        foreach (FurnitureWindow window in FURNITURE_WINDOWS.Values)
+        {
+            furniture.DropDownItems.Add(CreateFurnitureMenu(window));
+        }
+        menu.Items.Add(edit);
+        menu.Items.Add(furniture);
+        menu.Items.Add("위치 되돌리기", null, OnResetPositionActioned);
+        menu.Items.Add("종료", null, OnExitActioned);
+        _trayIcon = new Forms.NotifyIcon { Icon = SystemIcons.Application, Text = "Little Someone", ContextMenuStrip = menu, Visible = true };
+    }
+
+    private Forms.ToolStripMenuItem CreateFurnitureMenu(FurnitureWindow window)
+    {
+        Forms.ToolStripMenuItem itemMenu = new(window.FurnitureName);
+        Forms.ToolStripMenuItem placement = new("배치");
+        Forms.ToolStripMenuItem placementLock = new("위치 잠금");
+        Forms.ToolStripMenuItem sizes = new("크기");
+        foreach (int percent in new[] { 75, 100, 125, 150 })
+        {
+            Forms.ToolStripMenuItem size = new($"{percent}%") { Tag = percent };
+            size.Click += (_, _) => ChangeFurniture(window, item => item with { ScalePercent = percent });
+            sizes.DropDownItems.Add(size);
+        }
+        placement.Click += (_, _) => ChangeFurniture(window, item => item with { IsPlaced = !item.IsPlaced });
+        placementLock.Click += (_, _) => ChangeFurniture(window, item => item with { IsLocked = !item.IsLocked });
+        itemMenu.DropDownItems.Add(placement);
+        itemMenu.DropDownItems.Add(placementLock);
+        itemMenu.DropDownItems.Add(sizes);
+        itemMenu.DropDownOpening += (_, _) =>
+        {
+            FurnitureState item = GetFurniture(window.Kind);
+            placement.Checked = item.IsPlaced;
+            placementLock.Checked = item.IsLocked;
+            foreach (Forms.ToolStripMenuItem size in sizes.DropDownItems)
+            {
+                size.Checked = size.Tag is int percent && percent == item.ScalePercent;
+            }
+        };
+        return itemMenu;
+    }
+
+    private void OnGameTickActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        TryStartActivity();
+        RefreshCharacter();
+        bool isDragging = _characterWindow.IsPointerInteractionActive || FURNITURE_WINDOWS.Values.Any(window => window.IsPointerInteractionActive);
+        if (!isDragging && TIME_PROVIDER.GetElapsedTime(_lastSaveAttemptTimestamp, _lastUpdateTimestamp) >= SAVE_INTERVAL)
+        {
+            UpdateTraySaveStatus();
+        }
+    }
+
+    private void OnCharacterLiftActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        _simulation.BeginDrag();
+        RefreshCharacter();
+    }
+
+    private void OnCharacterDropActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        WorldPoint position = _characterWindow.GetAnchorPosition();
+        _simulation.EndDrag(position, GetLifeSpace(position, _simulation.State.Furniture));
+        TryStartActivity();
+        RefreshCharacter();
+    }
+
+    private void OnCharacterPetActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        _simulation.Pet();
+        RefreshCharacter();
+    }
+
+    private void OnFurnitureDropActioned(object? sender, EventArgs eventArgs)
+    {
+        if (sender is FurnitureWindow window)
+        {
+            UpdateFurniture(window, GetFurniture(window.Kind) with { Position = window.GetAnchorPosition() });
+        }
+    }
+
+    private void ChangeFurniture(FurnitureWindow window, Func<FurnitureState, FurnitureState> change)
+    {
+        window.CancelPointerInteraction();
+        UpdateFurniture(window, change(GetFurniture(window.Kind)));
+    }
+
+    private void UpdateFurniture(FurnitureWindow window, FurnitureState changed)
+    {
+        AdvanceToNow();
+        window.SetScale(changed.ScalePercent);
+        FurnitureState fitted = changed.IsPlaced ? FitFurniture(changed) : changed;
+        FurnitureState[] layout = _simulation.State.Furniture.Select(item => item.Id == fitted.Id ? fitted : item).ToArray();
+        ApplyPlacement(_simulation.State.CharacterPosition, layout);
+        RenderFurniture();
+        RefreshCharacter();
+    }
+
+    private void OnResetPositionActioned(object? sender, EventArgs eventArgs)
+    {
+        CancelPointerInteractions();
+        AdvanceToNow();
+        FurnitureState[] fitted = _simulation.State.Furniture.Select(item => item.IsPlaced && !item.IsLocked ? FitFurniture(item with { Position = INITIAL_FURNITURE_POSITIONS[item.Kind] }) : item).ToArray();
+        WorldPoint characterPosition = _characterWindow.FitAnchorToWorkArea(_initialCharacterPosition);
+        ApplyPlacement(characterPosition, fitted);
+        RenderFurniture();
+        RefreshCharacter();
+    }
+
+    private void OnExitActioned(object? sender, EventArgs eventArgs)
+    {
+        GAME_TIMER.Stop();
+        CancelPointerInteractions();
+        AdvanceToNow();
+        string? error = SaveNow();
+        if (error is null)
+        {
+            Shutdown();
+            return;
+        }
+        _trayIcon!.Text = "Little Someone · 저장 오류";
+        string message = $"생활 기록을 저장할 수 없습니다. 저장 폴더를 확인한 뒤 트레이의 종료 메뉴에서 다시 시도해 주세요.\n\n{error}\n\n{SaveService.SAVE_DIRECTORY}";
+        MessageBox.Show(message, "Little Someone", MessageBoxButton.OK, MessageBoxImage.Error);
+        GAME_TIMER.Start();
+    }
+
+    private void CancelPointerInteractions()
+    {
+        _characterWindow.CancelPointerInteraction();
+        foreach (FurnitureWindow window in FURNITURE_WINDOWS.Values)
+        {
+            window.CancelPointerInteraction();
+        }
+    }
+
+    private void AdvanceToNow()
+    {
+        long timestamp = TIME_PROVIDER.GetTimestamp();
+        _simulation.Advance(TIME_PROVIDER.GetElapsedTime(_lastUpdateTimestamp, timestamp), TIME_PROVIDER.GetUtcNow());
+        _lastUpdateTimestamp = timestamp;
+    }
+
+    private void RenderFurniture()
+    {
+        foreach (FurnitureState item in _simulation.State.Furniture)
+        {
+            FurnitureWindow window = FURNITURE_WINDOWS[item.Kind];
+            window.SetEditing(_isEditing, item.IsLocked);
+            if (item.IsPlaced)
+            {
+                if (!window.IsVisible)
+                {
+                    window.Show();
+                }
+                window.MoveToAnchor(item.Position);
+            }
+            else if (window.IsVisible)
+            {
+                window.Hide();
+            }
+        }
+    }
+
+    private void RefreshCharacter()
+    {
+        GameState state = _simulation.State;
+        ACTIVITY_KIND? pose = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.ACTIVE ? state.Activity.Kind : null;
+        bool isWalking = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.MOVING;
+        bool isUsingBall = pose == ACTIVITY_KIND.PLAY && state.Activity.TargetFurnitureId.HasValue;
+        _characterWindow.SetPresentation(pose, _simulation.GetGesture(), isWalking, isUsingBall, state.CharacterPosition.X - _lastDrawnPosition.X);
+        FURNITURE_WINDOWS[FURNITURE_KIND.BALL].SetInUse(isUsingBall);
+        if (!_characterWindow.IsPointerInteractionActive)
+        {
+            _characterWindow.MoveToAnchor(state.CharacterPosition);
+            _lastDrawnPosition = state.CharacterPosition;
+        }
+        GAME_TIMER.Interval = isWalking ? WALK_INTERVAL : LIFE_INTERVAL;
+    }
+
+    private FurnitureState GetFurniture(FURNITURE_KIND kind)
+    {
+        return _simulation.State.Furniture.First(item => item.Kind == kind);
+    }
+
+    private FurnitureState FitFurniture(FurnitureState item)
+    {
+        FurnitureWindow window = FURNITURE_WINDOWS[item.Kind];
+        window.SetScale(item.ScalePercent);
+        return item with { Position = FitFurniturePosition(window, item.Position) };
+    }
+
+    private WorldPoint FitFurniturePosition(FurnitureWindow window, WorldPoint position)
+    {
+        return window.FitAnchorToWorkArea(_characterWindow.FitAnchorToWorkArea(position));
+    }
+
+    private LifeSpace GetLifeSpace(WorldPoint characterPosition, FurnitureState[] furniture)
+    {
+        FurnitureState bed = furniture.First(item => item.Kind == FURNITURE_KIND.BED);
+        WorldBounds? bedArea = bed.IsPlaced ? FURNITURE_WINDOWS[FURNITURE_KIND.BED].GetBedArea(bed.Position) : null;
+        return new LifeSpace(_characterWindow.GetAnchorBounds(characterPosition), bedArea);
+    }
+
+    private void ApplyPlacement(WorldPoint characterPosition, FurnitureState[] furniture)
+    {
+        _simulation.SetPlacement(characterPosition, furniture, GetLifeSpace(characterPosition, furniture));
+    }
+
+    private void TryStartActivity()
+    {
+        GameState state = _simulation.State;
+        if (!_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.WAITING)
+        {
+            _simulation.StartActivityIfReady(GetLifeSpace(state.CharacterPosition, state.Furniture));
+        }
+    }
+
+    private void UpdateTraySaveStatus()
+    {
+        string? error = SaveNow();
+        _trayIcon!.Text = error is null ? "Little Someone" : "Little Someone · 저장 오류";
+    }
+
+    private string? SaveNow()
+    {
+        try
+        {
+            WriteSave();
+            return null;
+        }
+        catch (Exception exception) when (IsSaveError(exception))
+        {
+            return exception.Message;
+        }
+    }
+
+    private void WriteSave()
+    {
+        _lastSaveAttemptTimestamp = TIME_PROVIDER.GetTimestamp();
+        _saveService!.Write(_simulation.State, _simulation.LastSimulatedAtUtc, TIME_PROVIDER.GetUtcNow());
+    }
+
+    private static bool IsSaveError(Exception exception)
+    {
+        return exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException;
+    }
+
+    private static bool ConfirmRecovery(SaveData data)
+    {
+        string recordedAt = data.LastSavedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+        string message = $"기본 저장본을 열 수 없습니다. {recordedAt}에 만든 백업으로 복구하시겠습니까?\n백업 이후의 변경은 복구본에 포함되지 않습니다.";
+        return MessageBox.Show(message, "Little Someone 저장 복구", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     }
 }

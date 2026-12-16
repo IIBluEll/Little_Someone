@@ -12,5 +12,6 @@
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
     <ProjectReference Include="..\LittleSomeone.Core\LittleSomeone.Core.csproj" />
+    <None Include="..\..\Content\Activities.json" Link="Content\Activities.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

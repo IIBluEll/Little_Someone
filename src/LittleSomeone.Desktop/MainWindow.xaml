@@ -4,10 +4,53 @@
                      xmlns:local="clr-namespace:LittleSomeone.Desktop"
                      Title="Little Someone" Width="88" Height="88" Topmost="True">
     <Canvas x:Name="_characterCanvas" RenderOptions.EdgeMode="Aliased">
-        <Rectangle Canvas.Left="12" Canvas.Top="16" Width="64" Height="60" RadiusX="19" RadiusY="19"
-                   Fill="#96DEBC" Stroke="#254E45" StrokeThickness="3" />
-        <Rectangle Canvas.Left="30" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
-        <Rectangle Canvas.Left="52" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
-        <Rectangle Canvas.Left="39" Canvas.Top="54" Width="10" Height="3" Fill="#254E45" />
+        <Canvas.RenderTransform>
+            <TransformGroup>
+                <ScaleTransform x:Name="_facingTrans" CenterX="44" CenterY="76" />
+                <TranslateTransform x:Name="_motionTrans" />
+            </TransformGroup>
+        </Canvas.RenderTransform>
+        <Canvas x:Name="_standingCanvas" Width="88" Height="88">
+            <Rectangle Canvas.Left="12" Canvas.Top="16" Width="64" Height="60" RadiusX="19" RadiusY="19"
+                       Fill="#96DEBC" Stroke="#254E45" StrokeThickness="3" />
+            <Rectangle Canvas.Left="30" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
+            <Rectangle Canvas.Left="52" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
+            <Rectangle Canvas.Left="39" Canvas.Top="54" Width="10" Height="3" Fill="#254E45" />
+        </Canvas>
+        <Canvas x:Name="_sittingCanvas" Width="88" Height="88" Visibility="Collapsed">
+            <Canvas.RenderTransform>
+                <RotateTransform x:Name="_restTiltTrans" CenterX="44" CenterY="76" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="12" Canvas.Top="33" Width="64" Height="43" RadiusX="17" RadiusY="17"
+                       Fill="#96DEBC" Stroke="#254E45" StrokeThickness="3" />
+            <Canvas>
+                <Canvas.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform x:Name="_blinkTrans" CenterX="44" CenterY="54" />
+                        <TranslateTransform x:Name="_restEyesTrans" />
+                    </TransformGroup>
+                </Canvas.RenderTransform>
+                <Rectangle Canvas.Left="29" Canvas.Top="50" Width="7" Height="7" Fill="#254E45" />
+                <Rectangle Canvas.Left="52" Canvas.Top="50" Width="7" Height="7" Fill="#254E45" />
+            </Canvas>
+            <Rectangle Canvas.Left="40" Canvas.Top="61" Width="8" Height="3" Fill="#254E45" />
+            <Canvas>
+                <Canvas.RenderTransform>
+                    <TranslateTransform x:Name="_restFeetTrans" />
+                </Canvas.RenderTransform>
+                <Rectangle Canvas.Left="23" Canvas.Top="68" Width="13" Height="8" RadiusX="3" RadiusY="3" Fill="#5FAC8C" />
+                <Rectangle Canvas.Left="52" Canvas.Top="68" Width="13" Height="8" RadiusX="3" RadiusY="3" Fill="#5FAC8C" />
+            </Canvas>
+        </Canvas>
+        <Canvas x:Name="_sleepingCanvas" Width="88" Height="88" Visibility="Collapsed">
+            <Canvas.RenderTransform>
+                <ScaleTransform x:Name="_sleepBreathTrans" CenterX="44" CenterY="76" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="10" Canvas.Top="47" Width="68" Height="29" RadiusX="13" RadiusY="13"
+                       Fill="#96DEBC" Stroke="#254E45" StrokeThickness="3" />
+            <Rectangle Canvas.Left="23" Canvas.Top="62" Width="12" Height="3" Fill="#254E45" />
+            <Rectangle Canvas.Left="40" Canvas.Top="66" Width="6" Height="2" Fill="#254E45" />
+            <Rectangle Canvas.Left="16" Canvas.Top="67" Width="8" Height="3" Fill="#E7AD9F" />
+        </Canvas>
     </Canvas>
 </local:OverlayWindow>

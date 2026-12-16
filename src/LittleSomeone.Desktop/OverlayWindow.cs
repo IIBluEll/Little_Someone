@@ -4,6 +4,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using LittleSomeone.Core;
 using DrawingPoint = System.Drawing.Point;
 using MediaBrushes = System.Windows.Media.Brushes;
 using Forms = System.Windows.Forms;
@@ -17,6 +18,11 @@ public class OverlayWindow : Window
     private DrawingPoint _pressPosition;
     private DrawingPoint _windowOrigin;
     private bool _isDragging;
+
+    internal event EventHandler? DragStarted;
+    internal event EventHandler? DragFinished;
+    internal bool IsPointerInteractionActive => DRAG_TIMER.IsEnabled;
+    protected virtual WorldPoint WindowAnchor => default;
 
     public OverlayWindow()
     {
@@ -80,6 +86,42 @@ public class OverlayWindow : Window
     {
     }
 
+    internal WorldPoint GetAnchorPosition()
+    {
+        DesktopNative.WindowRect bounds = GetWindowBounds();
+        DrawingPoint offset = GetAnchorOffset(bounds);
+        return new WorldPoint(bounds.Left + offset.X, bounds.Top + offset.Y);
+    }
+
+    internal WorldPoint FitAnchorToWorkArea(WorldPoint position)
+    {
+        return GetAnchorBounds(position).Clamp(position);
+    }
+
+    internal WorldBounds GetAnchorBounds(WorldPoint position)
+    {
+        DesktopNative.WindowRect bounds = GetWindowBounds();
+        DrawingPoint offset = GetAnchorOffset(bounds);
+        Rectangle area = Forms.Screen.FromPoint(new DrawingPoint((int)Math.Round(position.X), (int)Math.Round(position.Y))).WorkingArea;
+        int minX = area.Left + offset.X;
+        int minY = area.Top + offset.Y;
+        int maxX = Math.Max(minX, area.Right - (bounds.Right - bounds.Left) + offset.X);
+        int maxY = Math.Max(minY, area.Bottom - (bounds.Bottom - bounds.Top) + offset.Y);
+        return new WorldBounds(minX, minY, maxX, maxY);
+    }
+
+    internal void MoveToAnchor(WorldPoint position)
+    {
+        DesktopNative.WindowRect bounds = GetWindowBounds();
+        DrawingPoint offset = GetAnchorOffset(bounds);
+        int left = (int)Math.Round(position.X) - offset.X;
+        int top = (int)Math.Round(position.Y) - offset.Y;
+        if (left != bounds.Left || top != bounds.Top)
+        {
+            DesktopNative.MoveWindow(_windowHandle, left, top);
+        }
+    }
+
     private nint HandleWindowMessage(nint windowHandle, int message, nint wParam, nint lParam, ref bool handled)
     {
         if (message == DesktopNative.WM_MOUSEACTIVATE)
@@ -97,12 +139,20 @@ public class OverlayWindow : Window
     private void OnDragTickActioned(object? sender, EventArgs eventArgs)
     {
         // The overlay stays inactive, so it cannot rely on mouse capture outside its visible pixels.
-        if (!DesktopNative.IsPrimaryButtonDown() || !DesktopNative.GetCursorPos(out DrawingPoint cursorPosition))
+        bool isButtonDown = DesktopNative.IsPrimaryButtonDown();
+        if (!DesktopNative.GetCursorPos(out DrawingPoint cursorPosition))
         {
             EndPointerInteraction(allowClick: false);
             return;
         }
-        MoveWithPointer(cursorPosition);
+        if (isButtonDown || _isDragging)
+        {
+            MoveWithPointer(cursorPosition);
+        }
+        if (!isButtonDown)
+        {
+            EndPointerInteraction(allowClick: false);
+        }
     }
 
     private void MoveWithPointer(DrawingPoint cursorPosition)
@@ -117,11 +167,12 @@ public class OverlayWindow : Window
                 return;
             }
             _isDragging = true;
+            DragStarted?.Invoke(this, EventArgs.Empty);
         }
         DesktopNative.MoveWindow(_windowHandle, _windowOrigin.X + deltaX, _windowOrigin.Y + deltaY);
     }
 
-    private void CancelPointerInteraction()
+    internal void CancelPointerInteraction()
     {
         if (DRAG_TIMER.IsEnabled)
         {
@@ -134,27 +185,28 @@ public class OverlayWindow : Window
         DRAG_TIMER.Stop();
         if (_isDragging)
         {
-            KeepWindowInWorkArea();
+            _isDragging = false;
+            MoveToAnchor(FitAnchorToWorkArea(GetAnchorPosition()));
+            DragFinished?.Invoke(this, EventArgs.Empty);
         }
         else if (allowClick)
         {
             OnOverlayClicked();
         }
-        _isDragging = false;
     }
 
-    private void KeepWindowInWorkArea()
+    private DesktopNative.WindowRect GetWindowBounds()
     {
         if (!DesktopNative.GetWindowRect(_windowHandle, out DesktopNative.WindowRect bounds))
         {
-            return;
+            throw new InvalidOperationException("오버레이 창의 현재 위치를 읽을 수 없습니다.");
         }
-        Rectangle workArea = Forms.Screen.FromHandle(_windowHandle).WorkingArea;
-        int left = Math.Clamp(bounds.Left, workArea.Left, Math.Max(workArea.Left, workArea.Right - (bounds.Right - bounds.Left)));
-        int top = Math.Clamp(bounds.Top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - (bounds.Bottom - bounds.Top)));
-        if (left != bounds.Left || top != bounds.Top)
-        {
-            DesktopNative.MoveWindow(_windowHandle, left, top);
-        }
+        return bounds;
+    }
+
+    private DrawingPoint GetAnchorOffset(DesktopNative.WindowRect bounds)
+    {
+        WorldPoint anchor = WindowAnchor;
+        return new DrawingPoint((int)Math.Round(anchor.X * (bounds.Right - bounds.Left) / Width), (int)Math.Round(anchor.Y * (bounds.Bottom - bounds.Top) / Height));
     }
 }
