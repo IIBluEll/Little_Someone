@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:core="clr-namespace:LittleSomeone.Core;assembly=LittleSomeone.Core"
-        Title="Little Someone 행동 편집기" Width="1000" Height="740" MinWidth="820" MinHeight="700"
+        Title="Little Someone 행동 편집기" Width="1000" Height="895" MinWidth="820" MinHeight="820"
         WindowStartupLocation="CenterScreen" Background="#F3F6FA" Foreground="#19283A" FontFamily="Segoe UI" FontSize="14"
         Closing="OnWindowClosingActioned">
     <Window.Resources>
@@ -44,7 +44,7 @@
 
         <TextBlock x:Name="_fileStatusTxt" DockPanel.Dock="Bottom" Margin="0,12,0,0" TextWrapping="Wrap" />
         <StackPanel>
-            <DataGrid x:Name="_activityGrid" Height="171" SelectionUnit="Cell" SelectionMode="Single" AutomationProperties.Name="활동 편집 목록">
+            <DataGrid x:Name="_activityGrid" Height="239" SelectionUnit="Cell" SelectionMode="Single" AutomationProperties.Name="활동 편집 목록">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="활동" Binding="{Binding Name}" IsReadOnly="True" Width="*" />
                     <DataGridTextColumn Header="기본 가중치" Binding="{Binding BaseWeight, UpdateSourceTrigger=PropertyChanged}" Width="150" />
@@ -73,6 +73,8 @@
                     <ComboBoxItem Content="산책" Tag="{x:Static core:ACTIVITY_KIND.WALK}" />
                     <ComboBoxItem Content="혼자 놀기" Tag="{x:Static core:ACTIVITY_KIND.PLAY}" />
                     <ComboBoxItem Content="낮잠" Tag="{x:Static core:ACTIVITY_KIND.SLEEP}" />
+                    <ComboBoxItem Content="그림" Tag="{x:Static core:ACTIVITY_KIND.DRAW}" />
+                    <ComboBoxItem Content="원예" Tag="{x:Static core:ACTIVITY_KIND.GARDEN}" />
                 </ComboBox>
                 <CheckBox x:Name="_cushionToggle" Content="방석 있음" IsChecked="True" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
                 <CheckBox x:Name="_bedToggle" Content="침대 있음" IsChecked="True" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
@@ -81,12 +83,22 @@
                 <CheckBox x:Name="_nightToggle" Content="밤" Margin="0,4,0,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
             </WrapPanel>
 
-            <DataGrid x:Name="_previewGrid" IsReadOnly="True" Height="171" AutomationProperties.Name="활동 후보와 선택 확률">
+            <WrapPanel Margin="0,0,0,12">
+                <CheckBox x:Name="_drawingToggle" Content="그림 도구 있음" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
+                <CheckBox x:Name="_gardenToggle" Content="화분과 씨앗 있음" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
+                <CheckBox x:Name="_flowerGoalToggle" Content="꽃 그림 목표" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
+                <Label Content="그림 관심" Target="{Binding ElementName=_drawingInterestSlider}" Padding="0,2,5,0" />
+                <Slider x:Name="_drawingInterestSlider" Width="88" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnContextChangedActioned" Margin="0,3,12,0" />
+                <Label Content="원예 관심" Target="{Binding ElementName=_gardenInterestSlider}" Padding="0,2,5,0" />
+                <Slider x:Name="_gardenInterestSlider" Width="88" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnContextChangedActioned" Margin="0,3,0,0" />
+            </WrapPanel>
+
+            <DataGrid x:Name="_previewGrid" IsReadOnly="True" Height="239" AutomationProperties.Name="활동 후보와 선택 확률">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="활동" Binding="{Binding Name}" Width="83" />
                     <DataGridTextColumn Header="기본" Binding="{Binding BaseWeight}" Width="53" />
                     <DataGridTextColumn Header="컨디션" Binding="{Binding ConditionBonus}" Width="65" />
-                    <DataGridTextColumn Header="장소·시각" Binding="{Binding ContextBonus}" Width="77" />
+                    <DataGridTextColumn Header="상황·관심" Binding="{Binding ContextBonus}" Width="81" />
                     <DataGridTextColumn Header="반복" Binding="{Binding RepeatChange}" Width="52" />
                     <DataGridTextColumn Header="실행(초)" Binding="{Binding DurationSeconds}" Width="67" />
                     <DataGridTextColumn Header="점수" Binding="{Binding Score}" Width="51" />

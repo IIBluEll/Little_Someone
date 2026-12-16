@@ -24,12 +24,16 @@ public partial class FurnitureWindow : OverlayWindow
         {
             FURNITURE_KIND.CUSHION => "방석",
             FURNITURE_KIND.BED => "침대",
-            _ => "장난감 공"
+            FURNITURE_KIND.BALL => "장난감 공",
+            FURNITURE_KIND.DRAWING_DESK => "그림 탁자",
+            _ => "화분"
         };
         Title = $"Little Someone {FurnitureName}";
         _cushionCanvas.Visibility = kind == FURNITURE_KIND.CUSHION ? Visibility.Visible : Visibility.Collapsed;
         _bedCanvas.Visibility = kind == FURNITURE_KIND.BED ? Visibility.Visible : Visibility.Collapsed;
         _ballCanvas.Visibility = kind == FURNITURE_KIND.BALL ? Visibility.Visible : Visibility.Collapsed;
+        _drawingDeskCanvas.Visibility = kind == FURNITURE_KIND.DRAWING_DESK ? Visibility.Visible : Visibility.Collapsed;
+        _planterCanvas.Visibility = kind == FURNITURE_KIND.PLANTER ? Visibility.Visible : Visibility.Collapsed;
     }
 
     protected override void OnSourceInitialized(EventArgs eventArgs)
@@ -81,5 +85,11 @@ public partial class FurnitureWindow : OverlayWindow
         _isInUse = isInUse;
         DoubleAnimation? nudge = isInUse ? new DoubleAnimation(0, 7, TimeSpan.FromMilliseconds(420)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever } : null;
         _ballTrans.BeginAnimation(TranslateTransform.XProperty, nudge);
+    }
+
+    internal void SetPlant(GardenPlant? plant)
+    {
+        _sproutCanvas.Visibility = plant?.SproutedAtUtc is not null ? Visibility.Visible : Visibility.Collapsed;
+        _flowerCanvas.Visibility = plant?.BloomedAtUtc is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 }

@@ -60,3 +60,41 @@
 - 캐릭터가 있는 모니터의 작업 영역을 기준으로 자율 이동합니다. 침대 우회는 현재 기본 가구 구성에 맞춘 단일 장애물 방식이고, 창 가장자리 활동 및 여러 모니터의 자율 이동은 기획서의 환경 대응 단계에 해당합니다.
 - 현재 소요 시간은 빠르게 관찰할 수 있는 개발용 설정입니다. 가구와 자세는 기존 WPF 도형을 확장해 표현했습니다.
 - 소스와 Git 변경 내역을 읽어 활동 전환, 가구 조작과 우회, 저장 형식 1·2의 변환 경로, 편집기 연결을 검토했습니다. 디버깅, 빌드, 테스트, 앱 실행은 수행하지 않았습니다. 실제 창 조작과 클릭 통과, 몸짓, 기존 저장본 변환 및 낮잠 재개는 Windows에서 확인이 필요합니다.
+
+
+## 2026-12-16 22:45 KST — 기획서 20.1 경험과 변화
+
+[게임 기획서 20.1](./Little_Someone_게임_기획서_v0.2.md#201-권장-개발-순서)의 그림·원예, 첫 선물, 취향, 목표, 회상, 오프라인 진행을 연결했습니다. 트레이의 **생활 기록과 선물**에서 크레파스와 씨앗을 건네거나 스스로 발견한 물건, 그림, 식물, 기억을 확인할 수 있습니다.
+
+### 주요 코드와 구현 이유
+
+- [ExperienceState.cs](../src/LittleSomeone.Core/State/ExperienceState.cs)는 물건, 작품, 식물, 경험 사건을 개별 ID로 저장합니다. [HobbyExperience.cs](../src/LittleSomeone.Core/Simulation/HobbyExperience.cs)는 직접 받은 선물과 산책·놀이 중 발견한 물건을 구분하고 첫 선물을 한 번만 남깁니다. 그림은 시작할 때 선택한 크레파스에 연결하고, 회상은 실제로 참조한 물건과 사건을 확인한 후 그 물건의 기록만 표시하도록 했습니다.
+- [GameSimulation.cs](../src/LittleSomeone.Core/Simulation/GameSimulation.cs)는 준비된 그림 도구와 사용 가능한 화분을 자율 행동 후보에 연결합니다. [ActivityState.cs](../src/LittleSomeone.Core/State/ActivityState.cs)는 현재 작품·식물 ID와 이번 활동의 실제 작업량을 보존합니다. 그리는 동안에는 선을 긋는 구간만 작품에 더하고, 손을 쉬는 구간에는 활동 시간만 흐릅니다. 원예는 돌본 시간과 심은 뒤 지난 시간을 따로 계산합니다. 개화한 시점과 캐릭터가 다음에 꽃을 본 시점도 따로 기록합니다.
+- [BehaviorSelector.cs](../src/LittleSomeone.Core/Behavior/BehaviorSelector.cs)는 실제 작업으로 생긴 취향과 여러 날짜에 걸친 반복 경험, 꽃 그림 목표를 다음 행동의 점수에 반영합니다. 짧은 반복 작업의 보정을 줄이고 선물 횟수 자체로 관심을 높이지 않습니다. 그림 숙련이 쌓이면 새 일반 그림이 색을 채운 모양 그림으로 바뀌고, 처음 본 꽃은 별도의 그림 목표가 됩니다. 완성한 꽃 그림은 보관함에 남습니다.
+- [FurnitureState.cs](../src/LittleSomeone.Core/State/FurnitureState.cs)와 [가구 표시](../src/LittleSomeone.Desktop/FurnitureWindow.xaml)는 그림 탁자와 화분을 기존 배치 편집에 연결합니다. [캐릭터 표시](../src/LittleSomeone.Desktop/MainWindow.xaml)는 그림 도구와 물뿌리개를 표현합니다. [App.xaml.cs](../src/LittleSomeone.Desktop/App.xaml.cs)와 [ExperienceWindow](../src/LittleSomeone.Desktop/ExperienceWindow.xaml.cs)는 선물을 건넨 시점에 저장하고, 물건별 출처·그림 진행도·개화·회상을 생활 기록에서 보여줍니다.
+- [GameSimulation.cs의 복귀 처리](../src/LittleSomeone.Core/Simulation/GameSimulation.cs)는 5분 이내의 공백을 활동 경계 단위로 이어 계산합니다. 긴 공백은 15분 또는 2시간 구간마다 일부 생활을 진행하고, 3일을 넘는 공백은 저장 당시 진행하던 활동을 먼저 정리한 후 최근 3일 범위를 계산합니다. 식물은 기존 돌봄 조건을 만족하면 시간이 지나 성장합니다. 자동 생활에서 선물 수령이나 작품 전달을 생성하지 않습니다.
+- [SaveService.cs](../src/LittleSomeone.Desktop/SaveService.cs)는 저장 형식 4에서 작품·식물·기억의 물건 연결을 검사합니다. 기존 형식 1·2·3의 캐릭터와 가구를 유지하면서 취미 가구와 초기 경험 상태를 추가합니다. [행동 편집기](../src/LittleSomeone.Editor/ActivityEditorWindow.xaml.cs)에서는 그림·원예의 가능 여부와 관심, 노력 중인 꽃 그림 목표를 같은 후보 계산으로 미리 볼 수 있습니다.
+
+### 초기 조정과 확인 상태
+
+- 기존 휴식은 60초입니다. 초기 그림·원예 활동은 각각 22초·18초로 두고, 그림은 실제 작업 42초를 여러 차례에 걸쳐 쌓아 완성합니다. 첫 꽃은 돌봄과 심은 뒤 최소 경과 시간이 모두 충족되면 핍니다. 관심은 의미 있는 작업을 마친 뒤 갱신합니다.
+- 소스와 Git 변경 내역에서 물건 ID 연결, 작품 완성, 가구 보관으로 인한 원예 중단, 이전 저장본 변환과 오프라인 시간 경계를 검토했습니다. 디버깅·빌드·테스트·Desktop 및 편집기 실행은 수행하지 않았습니다. 실제 선물과 회상, 화분 및 작품 표시, 종료 후 성장·작업량 복원은 Windows에서 확인이 필요합니다.
+
+
+## 2026-12-16 23:10 KST — 경험 검증, 꽃 그림 전달, 대화·플레이어 기억·일기
+
+기획서 3단계의 핵심 사례를 실행으로 확인하고, 4단계의 첫 교감 흐름을 생활 기록에 연결했습니다. 완성된 꽃 그림은 생활 기록을 열었을 때 보여 줍니다. 플레이어가 **그림 받기**를 선택한 시점에 전달을 기록하고, **나중에**를 선택하면 저장한 뒤 **다시 보기**로 이어갈 수 있습니다.
+
+### 주요 코드와 구현 이유
+
+- [SocialInteraction.cs](../src/LittleSomeone.Core/Simulation/SocialInteraction.cs)와 [ExperienceState.cs](../src/LittleSomeone.Core/State/ExperienceState.cs)는 작품 완성, 처음 보여 준 시각, 보류, 수령을 나눠 처리합니다. 화면에 제안이 나타나거나 종료 중 작업이 끝난 것만으로 수령 이벤트가 생기지 않게 하고, 이미 받은 그림은 다시 수령할 수 없게 했습니다. 기억과 작품을 원래 도구 ID로 연결해 물건의 출처를 확인합니다.
+- [GameSimulation.cs](../src/LittleSomeone.Core/Simulation/GameSimulation.cs)는 교감 결과를 현재 생활 상태에 적용합니다. [SocialState.cs](../src/LittleSomeone.Core/State/SocialState.cs)에는 플레이어가 알려 준 아이 이름, 부를 호칭, 좋아하는 색과 마지막으로 보여 준 대사의 시각을 저장합니다. 말 걸기에서는 현재 쓰는 물건의 ID와 첫 선물 기록을 비교하고, 이미 보여 준 대사는 잠시 반복하지 않습니다. 이름·호칭은 빈칸으로 저장하면 지워지고, 색은 직접 고른 경우에 저장됩니다.
+- [HobbyExperience.cs](../src/LittleSomeone.Core/Simulation/HobbyExperience.cs)는 꽃 그림을 완성할 때 당시 기억하는 색을 작품에 반영합니다. 완성된 작품에는 색 자체를 남겨 이후 플레이어의 색 기억이 달라져도 기존 그림이 유지됩니다. 일기는 별도의 대화 이력을 복제하지 않고, 첫 선물·싹과 꽃 발견·작품 완성·수령 등 저장된 사건을 현지 날짜별로 모아 보여줍니다.
+- [생활 기록 화면](../src/LittleSomeone.Desktop/ExperienceWindow.xaml)과 [ExperienceWindow.cs](../src/LittleSomeone.Desktop/ExperienceWindow.xaml.cs)는 꽃 그림과 받기·나중에·다시 보기 동작, 교감의 색 선택지, 이름·호칭 입력, 일기 탭을 제공합니다. [App.xaml.cs](../src/LittleSomeone.Desktop/App.xaml.cs)는 플레이어가 띄운 생활 기록 창에서 그림을 제안하고, 명시적으로 선택한 시점에 Core를 갱신한 뒤 저장합니다.
+- [SaveService.cs](../src/LittleSomeone.Desktop/SaveService.cs)는 저장 형식 5에 교감 상태를 포함합니다. 1~4 형식의 기존 캐릭터·가구·작품을 읽고, 꽃 그림의 시각 순서와 관련 기억의 물건 연결을 검사합니다. 검증에서는 저장 폴더를 별도로 지정할 수 있게 해 기존 플레이어 기록을 사용하지 않았습니다.
+
+### 확인 결과
+
+- 변경 전에는 같은 종류의 크레파스 두 개 구분, 이전 저장본 복원, 종료 중 그림 완성·개화, 복귀 시각 반복 반영 방지 등을 포함한 11개 항목을 실행해 확인했습니다.
+- 변경 후 .NET 9로 [솔루션](../LittleSomeone.sln)의 Core·Desktop·Editor를 빌드했습니다. 경고와 오류는 각각 0개였습니다. 격리한 임시 테스트 프로젝트에서 **40개 검증 항목을 두 차례 통과**했습니다. 저장 형식 1~5, 기존 저장본의 물건·작품 유지, 손상된 기본본의 정상 백업 복구, 미수령·보류·다시 보기·중복 수령 방지, 색 선택·건너뛰기·삭제, 실제 수령 사건에서만 생기는 일기 문장을 확인했습니다.
+- WPF 생활 기록 창을 테스트 프로세스에서 생성해 받기·나중에·다시 보기와 색 선택 버튼의 이벤트를 실행했습니다. 실제 Windows 데스크톱에서 시스템 트레이를 마우스로 조작하거나 다른 프로그램의 포커스와 겹쳐 사용하는 검증은 별도입니다.

@@ -9,21 +9,26 @@ internal sealed record SaveData(int Version, DateTimeOffset LastSavedAtUtc, Date
 
 internal sealed class SaveService : IDisposable
 {
-    private const int SAVE_VERSION = 3;
+    private const int SAVE_VERSION = 5;
     private static readonly TimeSpan LEGACY_REST_LIMIT = TimeSpan.FromMinutes(1);
     internal static readonly string SAVE_DIRECTORY = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LittleSomeone");
-    private static readonly string SAVE_PATH = Path.Combine(SAVE_DIRECTORY, "save.json");
-    private static readonly string BACKUP_PATH = Path.Combine(SAVE_DIRECTORY, "save.bak.json");
-    private static readonly string OLDER_BACKUP_PATH = Path.Combine(SAVE_DIRECTORY, "save.previous.bak.json");
     private static readonly JsonSerializerOptions JSON_OPTIONS = new() { WriteIndented = true, RespectRequiredConstructorParameters = true };
+    private readonly string DIRECTORY_PATH;
+    private readonly string SAVE_PATH;
+    private readonly string BACKUP_PATH;
+    private readonly string OLDER_BACKUP_PATH;
     private readonly FileStream SAVE_LOCK;
     private bool _hasValidPrimary;
     private bool _hasDamagedPrimary;
 
-    internal SaveService()
+    internal SaveService(string? directory = null)
     {
-        Directory.CreateDirectory(SAVE_DIRECTORY);
-        SAVE_LOCK = new FileStream(Path.Combine(SAVE_DIRECTORY, "save.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        DIRECTORY_PATH = directory ?? SAVE_DIRECTORY;
+        SAVE_PATH = Path.Combine(DIRECTORY_PATH, "save.json");
+        BACKUP_PATH = Path.Combine(DIRECTORY_PATH, "save.bak.json");
+        OLDER_BACKUP_PATH = Path.Combine(DIRECTORY_PATH, "save.previous.bak.json");
+        Directory.CreateDirectory(DIRECTORY_PATH);
+        SAVE_LOCK = new FileStream(Path.Combine(DIRECTORY_PATH, "save.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
     }
 
     internal (SaveData? Data, bool FromBackup) Load()
@@ -58,7 +63,7 @@ internal sealed class SaveService : IDisposable
                 hasDamagedBackup = true;
             }
         }
-        if (_hasDamagedPrimary || hasDamagedBackup || Directory.EnumerateFiles(SAVE_DIRECTORY, "save.damaged-*.json").Any())
+        if (_hasDamagedPrimary || hasDamagedBackup || Directory.EnumerateFiles(DIRECTORY_PATH, "save.damaged-*.json").Any())
         {
             throw new JsonException("기존 저장본을 읽을 수 없고 복구 가능한 백업을 찾지 못했습니다.");
         }
@@ -67,7 +72,7 @@ internal sealed class SaveService : IDisposable
 
     internal void Write(GameState state, DateTimeOffset lastSimulatedAtUtc, DateTimeOffset utcNow)
     {
-        string tempPath = Path.Combine(SAVE_DIRECTORY, $"save-{Guid.NewGuid():N}.tmp");
+        string tempPath = Path.Combine(DIRECTORY_PATH, $"save-{Guid.NewGuid():N}.tmp");
         try
         {
             using (FileStream stream = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -90,7 +95,7 @@ internal sealed class SaveService : IDisposable
             }
             else if (_hasDamagedPrimary)
             {
-                string damagedPath = Path.Combine(SAVE_DIRECTORY, $"save.damaged-{Guid.NewGuid():N}.json");
+                string damagedPath = Path.Combine(DIRECTORY_PATH, $"save.damaged-{Guid.NewGuid():N}.json");
                 File.Replace(tempPath, SAVE_PATH, damagedPath);
             }
             else
@@ -118,7 +123,7 @@ internal sealed class SaveService : IDisposable
         SAVE_LOCK.Dispose();
     }
 
-    private static void RotateBackup()
+    private void RotateBackup()
     {
         try
         {
@@ -146,7 +151,7 @@ internal sealed class SaveService : IDisposable
             }
             SaveData? data = versionNumber switch
             {
-                1 or 2 => ReadLegacySave(root, versionNumber),
+                1 or 2 or 3 or 4 => ReadLegacySave(root, versionNumber),
                 SAVE_VERSION => root.Deserialize<SaveData>(JSON_OPTIONS),
                 _ => throw new NotSupportedException($"이 버전의 Little Someone에서 저장 형식 {versionNumber}을(를) 열 수 없습니다.")
             };
@@ -164,8 +169,37 @@ internal sealed class SaveService : IDisposable
 
     private static SaveData? ReadLegacySave(JsonElement root, int versionNumber)
     {
-        if (JsonNode.Parse(root.GetRawText()) is not JsonObject upgrade || upgrade[nameof(SaveData.State)] is not JsonObject state ||
-            state[nameof(GameState.Activity)] is not JsonObject activity || activity[nameof(ActivityState.Stage)] is not JsonValue stageValue ||
+        if (JsonNode.Parse(root.GetRawText()) is not JsonObject upgrade || upgrade[nameof(SaveData.State)] is not JsonObject state)
+        {
+            throw new JsonException("이전 저장본에서 캐릭터를 읽을 수 없습니다.");
+        }
+        if (versionNumber == 3)
+        {
+            FurnitureState[]? existing = state[nameof(GameState.Furniture)]?.Deserialize<FurnitureState[]>(JSON_OPTIONS);
+            FurnitureState? cushion = existing?.FirstOrDefault(item => item is not null && item.Kind == FURNITURE_KIND.CUSHION);
+            if (existing is not { Length: 3 } || cushion is null)
+            {
+                throw new JsonException("이전 저장본에서 가구 배치를 읽을 수 없습니다.");
+            }
+            FurnitureState[] layout = [.. existing, .. FurnitureState.CreateHobbyFurniture(cushion.Position)];
+            state[nameof(GameState.Furniture)] = JsonSerializer.SerializeToNode(layout, JSON_OPTIONS);
+        }
+        else if (versionNumber < 3)
+        {
+            MigrateFirstFurniture(state, versionNumber);
+        }
+        if (versionNumber < 4)
+        {
+            state[nameof(GameState.Experience)] = JsonSerializer.SerializeToNode(ExperienceState.EMPTY, JSON_OPTIONS);
+        }
+        state[nameof(GameState.Social)] = JsonSerializer.SerializeToNode(SocialState.EMPTY, JSON_OPTIONS);
+        upgrade[nameof(SaveData.Version)] = SAVE_VERSION;
+        return upgrade.Deserialize<SaveData>(JSON_OPTIONS);
+    }
+
+    private static void MigrateFirstFurniture(JsonObject state, int versionNumber)
+    {
+        if (state[nameof(GameState.Activity)] is not JsonObject activity || activity[nameof(ActivityState.Stage)] is not JsonValue stageValue ||
             !stageValue.TryGetValue(out int stageNumber) || !Enum.IsDefined((ACTIVITY_STAGE)stageNumber) || state["CushionId"] is not JsonValue cushionIdValue ||
             state["CushionPosition"] is not JsonObject cushionValue || state[nameof(GameState.CharacterPosition)] is not JsonObject characterValue)
         {
@@ -191,8 +225,6 @@ internal sealed class SaveService : IDisposable
         }
         FurnitureState[] furniture = FurnitureState.CreateDefaults(cushionPosition, new WorldPoint(cushionPosition.X - 136, cushionPosition.Y - 24), new WorldPoint(cushionPosition.X - 260, cushionPosition.Y - 50), cushionId);
         state[nameof(GameState.Furniture)] = JsonSerializer.SerializeToNode(furniture, JSON_OPTIONS);
-        upgrade[nameof(SaveData.Version)] = SAVE_VERSION;
-        return upgrade.Deserialize<SaveData>(JSON_OPTIONS);
     }
 
     private static bool IsValid(SaveData data)
@@ -213,7 +245,7 @@ internal sealed class SaveService : IDisposable
         {
             return false;
         }
-        if (activity.Waypoints is not { Length: <= 2 } || activity.Waypoints.Any(point => !IsScreenPoint(point)) || !IsValidTarget(state, activity))
+        if (activity.Waypoints is not { Length: <= 2 } || activity.Waypoints.Any(point => !IsScreenPoint(point)) || !IsValidTarget(state, activity) || !IsValidExperience(state.Experience, activity) || !IsValidSocial(state.Social, data.LastSimulatedAtUtc))
         {
             return false;
         }
@@ -221,7 +253,7 @@ internal sealed class SaveService : IDisposable
         {
             ACTIVITY_STAGE.WAITING => activity.Kind is null && activity.RemainingActivity == TimeSpan.Zero && activity.Waypoints.Length == 0,
             ACTIVITY_STAGE.MOVING => IsValidMovement(activity),
-            ACTIVITY_STAGE.ACTIVE => (activity.Kind is ACTIVITY_KIND.REST or ACTIVITY_KIND.PLAY or ACTIVITY_KIND.SLEEP) && activity.RemainingActivity > TimeSpan.Zero && state.CharacterPosition == activity.Destination && activity.Waypoints.Length == 0,
+            ACTIVITY_STAGE.ACTIVE => (activity.Kind is ACTIVITY_KIND.REST or ACTIVITY_KIND.PLAY or ACTIVITY_KIND.SLEEP or ACTIVITY_KIND.DRAW or ACTIVITY_KIND.GARDEN) && activity.RemainingActivity > TimeSpan.Zero && state.CharacterPosition == activity.Destination && activity.Waypoints.Length == 0,
             _ => false
         };
     }
@@ -248,7 +280,7 @@ internal sealed class SaveService : IDisposable
     {
         if (activity.TargetFurnitureId is not { } id)
         {
-            return true;
+            return activity.Kind != ACTIVITY_KIND.GARDEN;
         }
         FurnitureState? item = state.Furniture.FirstOrDefault(item => item.Id == id && item.IsPlaced);
         return (activity.Kind, item?.Kind) switch
@@ -256,8 +288,119 @@ internal sealed class SaveService : IDisposable
             (ACTIVITY_KIND.REST, FURNITURE_KIND.CUSHION) => activity.Destination == item!.Position,
             (ACTIVITY_KIND.SLEEP, FURNITURE_KIND.BED or FURNITURE_KIND.CUSHION) => activity.Destination == item!.Position,
             (ACTIVITY_KIND.PLAY, FURNITURE_KIND.BALL) => true,
+            (ACTIVITY_KIND.DRAW, FURNITURE_KIND.DRAWING_DESK) => activity.Destination == item!.Position,
+            (ACTIVITY_KIND.GARDEN, FURNITURE_KIND.PLANTER) => true,
             _ => false
         };
+    }
+
+    private static bool IsValidExperience(ExperienceState experience, ActivityState activity)
+    {
+        if (experience is null || experience.Items is null || experience.Drawings is null || experience.Plants is null || experience.Memories is null || experience.Drawing is null || experience.Gardening is null || experience.ExplorationCount is < 0 or > 3 || activity.HobbyWork < TimeSpan.Zero)
+        {
+            return false;
+        }
+        Dictionary<Guid, OwnedMaterial> items = [];
+        foreach (OwnedMaterial item in experience.Items)
+        {
+            if (item is null || item.Id == Guid.Empty || !Enum.IsDefined(item.Kind) || !Enum.IsDefined(item.Origin) || item.MeaningfulUses < 0 || !items.TryAdd(item.Id, item))
+            {
+                return false;
+            }
+        }
+        if (experience.LastUsedItemId is { } lastItem && !items.ContainsKey(lastItem))
+        {
+            return false;
+        }
+        Dictionary<Guid, GardenPlant> plants = [];
+        HashSet<Guid> seeds = [];
+        foreach (GardenPlant plant in experience.Plants)
+        {
+            if (plant is null || plant.Id == Guid.Empty || plant.Care < TimeSpan.Zero || !plants.TryAdd(plant.Id, plant) || !seeds.Add(plant.SeedId) || !items.TryGetValue(plant.SeedId, out OwnedMaterial? seed) || seed.Kind != MATERIAL_KIND.SEED)
+            {
+                return false;
+            }
+        }
+        Dictionary<Guid, DrawingProject> drawings = [];
+        foreach (DrawingProject drawing in experience.Drawings)
+        {
+            if (drawing is null || drawing.Id == Guid.Empty || drawing.Work < TimeSpan.Zero || drawing.Work > DrawingProject.REQUIRED_WORK || !drawings.TryAdd(drawing.Id, drawing) || !items.TryGetValue(drawing.ToolId, out OwnedMaterial? tool) || tool.Kind != MATERIAL_KIND.CRAYON || (drawing.FlowerId is { } flower && (!plants.TryGetValue(flower, out GardenPlant? source) || source.BloomedAtUtc is null)) || !IsValidDrawingInteraction(drawing))
+            {
+                return false;
+            }
+        }
+        HashSet<Guid> memories = [];
+        HashSet<MEMORY_KIND> firstMoments = [];
+        foreach (ExperienceMemory memory in experience.Memories)
+        {
+            if (memory is null || memory.Id == Guid.Empty || !memories.Add(memory.Id) || !items.TryGetValue(memory.ItemId, out OwnedMaterial? item) || memory.RecallCount < 0 || !IsMemoryLinked(memory, item, drawings, plants))
+            {
+                return false;
+            }
+            if ((memory.Kind is MEMORY_KIND.FIRST_GIFT or MEMORY_KIND.FIRST_SPROUT_SEEN or MEMORY_KIND.FIRST_FLOWER_SEEN) && !firstMoments.Add(memory.Kind))
+            {
+                return false;
+            }
+        }
+        return activity.Kind switch
+        {
+            ACTIVITY_KIND.DRAW => activity.ProjectId is { } drawing && drawings.ContainsKey(drawing),
+            ACTIVITY_KIND.GARDEN => activity.ProjectId is { } plant && plants.ContainsKey(plant),
+            _ => activity.ProjectId is null && activity.HobbyWork == TimeSpan.Zero
+        };
+    }
+
+    private static bool IsMemoryLinked(ExperienceMemory memory, OwnedMaterial item, Dictionary<Guid, DrawingProject> drawings, Dictionary<Guid, GardenPlant> plants)
+    {
+        DrawingProject? drawing = null;
+        GardenPlant? plant = null;
+        if (memory.ProjectId is { } id)
+        {
+            drawings.TryGetValue(id, out drawing);
+            plants.TryGetValue(id, out plant);
+        }
+        return memory.Kind switch
+        {
+            MEMORY_KIND.DISCOVERY => item.Origin == ITEM_ORIGIN.DISCOVERED && memory.ProjectId is null,
+            MEMORY_KIND.FIRST_GIFT or MEMORY_KIND.GIFT => item.Origin == ITEM_ORIGIN.GIFT && memory.ProjectId is null,
+            MEMORY_KIND.FIRST_USE => item.FirstUsedAtUtc.HasValue && (drawing?.ToolId == item.Id || plant?.SeedId == item.Id),
+            MEMORY_KIND.DRAWING_COMPLETED => drawing is { CompletedAtUtc: { } completed } && drawing.ToolId == item.Id && completed <= memory.OccurredAtUtc,
+            MEMORY_KIND.FIRST_SPROUT_SEEN => plant is { SproutedAtUtc: { } sprouted } && plant.SeedId == item.Id && sprouted <= memory.OccurredAtUtc,
+            MEMORY_KIND.FIRST_FLOWER_SEEN => plant is { BloomedAtUtc: { } bloomed } && plant.SeedId == item.Id && bloomed <= memory.OccurredAtUtc,
+            MEMORY_KIND.DRAWING_OFFERED => drawing is not null && drawing.ToolId == item.Id && drawing.OfferedAtUtc == memory.OccurredAtUtc,
+            MEMORY_KIND.DRAWING_DEFERRED => drawing is { OfferedAtUtc: { } offered } && drawing.ToolId == item.Id && offered <= memory.OccurredAtUtc && (drawing.ReceivedAtUtc is null || memory.OccurredAtUtc <= drawing.ReceivedAtUtc),
+            MEMORY_KIND.DRAWING_RECEIVED => drawing is not null && drawing.ToolId == item.Id && drawing.ReceivedAtUtc == memory.OccurredAtUtc,
+            _ => false
+        };
+    }
+
+    private static bool IsValidDrawingInteraction(DrawingProject drawing)
+    {
+        if (drawing.AccentColor is { } color && (!Enum.IsDefined(color) || drawing.FlowerId is null || drawing.CompletedAtUtc is null))
+        {
+            return false;
+        }
+        if (drawing.OfferedAtUtc is not { } offered)
+        {
+            return drawing.DeferredAtUtc is null && drawing.ReceivedAtUtc is null;
+        }
+        return drawing.FlowerId.HasValue && drawing.CompletedAtUtc is { } completed && completed <= offered &&
+            (drawing.DeferredAtUtc is null || (drawing.ReceivedAtUtc is null && offered <= drawing.DeferredAtUtc)) && (drawing.ReceivedAtUtc is null || offered <= drawing.ReceivedAtUtc);
+    }
+
+    private static bool IsValidSocial(SocialState social, DateTimeOffset lastSimulatedAtUtc)
+    {
+        if (social is null || social.Player is null || social.ShownLines is null || (social.Player.FavoriteColor is { } color && !Enum.IsDefined(color)))
+        {
+            return false;
+        }
+        HashSet<string> lines = new(StringComparer.Ordinal);
+        return IsValidName(social.Player.CharacterName) && IsValidName(social.Player.PlayerAddress) && social.ShownLines.All(use => use is not null && !string.IsNullOrWhiteSpace(use.LineId) && lines.Add(use.LineId) && use.ShownAtUtc <= lastSimulatedAtUtc);
+    }
+
+    private static bool IsValidName(string? name)
+    {
+        return name is null || (name.Length is > 0 and <= 24 && name == name.Trim() && !name.Any(char.IsControl));
     }
 
     private static bool IsValidMovement(ActivityState activity)

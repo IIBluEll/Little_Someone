@@ -1,6 +1,6 @@
 namespace LittleSomeone.Core;
 
-public readonly record struct BehaviorContext(DAILY_CONDITION Condition, ACTIVITY_KIND? LastActivity, bool CushionAvailable, bool WalkPossible, bool BedAvailable, bool BallAvailable, bool IsNight);
+public readonly record struct BehaviorContext(DAILY_CONDITION Condition, ACTIVITY_KIND? LastActivity, bool CushionAvailable, bool WalkPossible, bool BedAvailable, bool BallAvailable, bool IsNight, bool DrawingAvailable, bool GardenAvailable, int DrawingInterest, int GardenInterest, bool FlowerGoalPending);
 
 public sealed record ActivityCandidate(ActivityDefinition Definition, int ConditionBonus, int ContextBonus, int RepeatPenalty, int DurationSeconds, string? ExclusionReason)
 {
@@ -19,6 +19,8 @@ public static class BehaviorSelector
             {
                 _ when definition.BaseWeight == 0 => "기본 가중치가 0입니다.",
                 ACTIVITY_KIND.WALK when !context.WalkPossible => "가까운 곳에 걸을 공간이 없습니다.",
+                ACTIVITY_KIND.DRAW when !context.DrawingAvailable => "그리기에 쓸 크레파스가 없습니다.",
+                ACTIVITY_KIND.GARDEN when !context.GardenAvailable => "사용할 화분이나 씨앗이 없습니다.",
                 _ => null
             };
             int bonus = (definition.Kind, context.Condition) switch
@@ -28,6 +30,8 @@ public static class BehaviorSelector
                 (ACTIVITY_KIND.WALK, DAILY_CONDITION.CURIOUS) => 20,
                 (ACTIVITY_KIND.PLAY, DAILY_CONDITION.MOTIVATED) => 20,
                 (ACTIVITY_KIND.SLEEP, DAILY_CONDITION.DROWSY) => 24,
+                (ACTIVITY_KIND.DRAW, DAILY_CONDITION.MOTIVATED) => 10,
+                (ACTIVITY_KIND.GARDEN, DAILY_CONDITION.CURIOUS) => 10,
                 _ => 0
             };
             int contextBonus = definition.Kind switch
@@ -35,6 +39,8 @@ public static class BehaviorSelector
                 ACTIVITY_KIND.REST when context.CushionAvailable => 8,
                 ACTIVITY_KIND.PLAY when context.BallAvailable => 8,
                 ACTIVITY_KIND.SLEEP => (context.BedAvailable ? 8 : 0) + (context.IsNight ? 12 : 0),
+                ACTIVITY_KIND.DRAW => context.DrawingInterest + (context.FlowerGoalPending ? 15 : 0),
+                ACTIVITY_KIND.GARDEN => context.GardenInterest,
                 _ => 0
             };
             int durationBonus = (definition.Kind, context.Condition) switch

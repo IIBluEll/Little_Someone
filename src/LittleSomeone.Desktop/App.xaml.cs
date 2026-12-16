@@ -18,6 +18,7 @@ public partial class App : Application
     private readonly Dictionary<FURNITURE_KIND, FurnitureWindow> FURNITURE_WINDOWS = [];
     private readonly Dictionary<FURNITURE_KIND, WorldPoint> INITIAL_FURNITURE_POSITIONS = [];
     private MainWindow _characterWindow = null!;
+    private ExperienceWindow? _experienceWindow;
     private GameSimulation _simulation = null!;
     private SaveService? _saveService;
     private Forms.NotifyIcon? _trayIcon;
@@ -64,7 +65,7 @@ public partial class App : Application
     private void StartSession(SaveData? data, ActivityDefinition[] definitions)
     {
         CreateOverlayWindows();
-        FurnitureState[] furniture = data?.State.Furniture ?? FurnitureState.CreateDefaults(INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.CUSHION], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BED], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BALL]);
+        FurnitureState[] furniture = data?.State.Furniture ?? FurnitureState.CreateDefaults(INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.CUSHION], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BED], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BALL]).Select(item => item with { Position = INITIAL_FURNITURE_POSITIONS[item.Kind] }).ToArray();
         FurnitureState[] fittedFurniture = furniture.Select(FitFurniture).ToArray();
         DateTimeOffset now = TIME_PROVIDER.GetUtcNow();
         TimeZoneInfo timeZone = TimeZoneInfo.Local;
@@ -83,7 +84,7 @@ public partial class App : Application
                 characterPosition = new WorldPoint(characterPosition.X + newPosition.X - oldPosition.X, characterPosition.Y + newPosition.Y - oldPosition.Y);
             }
             ApplyPlacement(_characterWindow.FitAnchorToWorkArea(characterPosition), fittedFurniture);
-            _simulation.AdvanceOffline(now);
+            _simulation.AdvanceOffline(now, GetLifeSpace(_simulation.State.CharacterPosition, _simulation.State.Furniture));
         }
 
         TryStartActivity();
@@ -110,8 +111,8 @@ public partial class App : Application
         foreach (FURNITURE_KIND kind in Enum.GetValues<FURNITURE_KIND>())
         {
             FurnitureWindow window = new(kind);
-            window.Left = Math.Max(area.Left, area.Right - window.Width - 36 - 136 * (int)kind);
-            window.Top = Math.Max(area.Top, area.Bottom - window.Height - 38);
+            window.Left = Math.Max(area.Left, area.Right - window.Width - 36 - 136 * ((int)kind % 3));
+            window.Top = Math.Max(area.Top, area.Bottom - window.Height - 38 - 115 * ((int)kind / 3));
             window.Show();
             FURNITURE_WINDOWS.Add(kind, window);
         }
@@ -150,6 +151,7 @@ public partial class App : Application
         }
         menu.Items.Add(edit);
         menu.Items.Add(furniture);
+        menu.Items.Add("생활 기록과 선물", null, OnExperienceActioned);
         menu.Items.Add("위치 되돌리기", null, OnResetPositionActioned);
         menu.Items.Add("종료", null, OnExitActioned);
         _trayIcon = new Forms.NotifyIcon { Icon = SystemIcons.Application, Text = "Little Someone", ContextMenuStrip = menu, Visible = true };
@@ -187,14 +189,111 @@ public partial class App : Application
 
     private void OnGameTickActioned(object? sender, EventArgs eventArgs)
     {
+        int before = _simulation.State.Experience.Memories.Length;
         AdvanceToNow();
         TryStartActivity();
         RefreshCharacter();
         bool isDragging = _characterWindow.IsPointerInteractionActive || FURNITURE_WINDOWS.Values.Any(window => window.IsPointerInteractionActive);
-        if (!isDragging && TIME_PROVIDER.GetElapsedTime(_lastSaveAttemptTimestamp, _lastUpdateTimestamp) >= SAVE_INTERVAL)
+        bool hasNewMemory = _simulation.State.Experience.Memories.Length > before;
+        if (!isDragging && (hasNewMemory || TIME_PROVIDER.GetElapsedTime(_lastSaveAttemptTimestamp, _lastUpdateTimestamp) >= SAVE_INTERVAL))
         {
             UpdateTraySaveStatus();
         }
+    }
+
+    private void OnExperienceActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        if (_experienceWindow is null)
+        {
+            _experienceWindow = new ExperienceWindow();
+            _experienceWindow.GiftRequested += OnGiftActioned;
+            _experienceWindow.RecallRequested += OnRecallActioned;
+            _experienceWindow.DrawingResponseRequested += OnDrawingResponseActioned;
+            _experienceWindow.DrawingReopenRequested += OnDrawingReopenActioned;
+            _experienceWindow.TalkRequested += OnTalkActioned;
+            _experienceWindow.NamesSubmitted += OnNamesActioned;
+            _experienceWindow.ColorSubmitted += OnColorActioned;
+            _experienceWindow.Closed += (_, _) => _experienceWindow = null;
+            _experienceWindow.Show();
+        }
+        RenderExperience();
+        _experienceWindow.Activate();
+    }
+
+    private void OnGiftActioned(MATERIAL_KIND kind)
+    {
+        AdvanceToNow();
+        _simulation.Give(kind);
+        SaveInteraction("선물을 보관함에 넣었습니다.");
+        RenderExperience();
+    }
+
+    private void OnRecallActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        MemoryRecall? recall = _simulation.Recall();
+        RenderExperience();
+        _experienceWindow?.ShowRecall(recall);
+        if (recall is not null)
+        {
+            UpdateTraySaveStatus();
+        }
+    }
+
+    private void OnDrawingResponseActioned(Guid projectId, bool accept)
+    {
+        AdvanceToNow();
+        if (_simulation.RespondToDrawing(projectId, accept))
+        {
+            SaveInteraction(accept ? "꽃 그림을 받았습니다. 그림 목록에서 다시 볼 수 있습니다." : "꽃 그림을 보관했습니다. 편할 때 다시 볼 수 있습니다.");
+            RenderExperience();
+        }
+    }
+
+    private void OnDrawingReopenActioned(Guid projectId)
+    {
+        AdvanceToNow();
+        if (_simulation.ShowFlowerDrawing(projectId, reopen: true))
+        {
+            UpdateTraySaveStatus();
+            RenderExperience();
+        }
+    }
+
+    private void OnTalkActioned(object? sender, EventArgs eventArgs)
+    {
+        AdvanceToNow();
+        DialogueLine? line = _simulation.Talk();
+        _experienceWindow?.ShowDialogue(line);
+        if (line is not null)
+        {
+            UpdateTraySaveStatus();
+        }
+    }
+
+    private void OnNamesActioned(string characterName, string playerAddress)
+    {
+        try
+        {
+            AdvanceToNow();
+            _simulation.SetNames(characterName, playerAddress);
+            _experienceWindow?.ShowDialogue(null);
+            SaveInteraction("이름과 호칭을 갱신했습니다.");
+            RenderExperience();
+        }
+        catch (ArgumentException exception)
+        {
+            _experienceWindow?.ShowStatus(exception.Message);
+        }
+    }
+
+    private void OnColorActioned(PREFERRED_COLOR? color)
+    {
+        AdvanceToNow();
+        _simulation.SetFavoriteColor(color);
+        SaveInteraction(color.HasValue ? "알려 준 색을 기억했습니다." : "좋아하는 색에 대한 기억을 지웠습니다.");
+        RenderExperience();
     }
 
     private void OnCharacterLiftActioned(object? sender, EventArgs eventArgs)
@@ -285,7 +384,16 @@ public partial class App : Application
     private void AdvanceToNow()
     {
         long timestamp = TIME_PROVIDER.GetTimestamp();
-        _simulation.Advance(TIME_PROVIDER.GetElapsedTime(_lastUpdateTimestamp, timestamp), TIME_PROVIDER.GetUtcNow());
+        TimeSpan elapsed = TIME_PROVIDER.GetElapsedTime(_lastUpdateTimestamp, timestamp);
+        DateTimeOffset now = TIME_PROVIDER.GetUtcNow();
+        if (!_simulation.IsDragging && elapsed > TimeSpan.FromMinutes(5) && now - _simulation.LastSimulatedAtUtc > TimeSpan.FromMinutes(5))
+        {
+            _simulation.AdvanceOffline(now, GetLifeSpace(_simulation.State.CharacterPosition, _simulation.State.Furniture));
+        }
+        else
+        {
+            _simulation.Advance(elapsed, now);
+        }
         _lastUpdateTimestamp = timestamp;
     }
 
@@ -316,8 +424,11 @@ public partial class App : Application
         ACTIVITY_KIND? pose = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.ACTIVE ? state.Activity.Kind : null;
         bool isWalking = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.MOVING;
         bool isUsingBall = pose == ACTIVITY_KIND.PLAY && state.Activity.TargetFurnitureId.HasValue;
-        _characterWindow.SetPresentation(pose, _simulation.GetGesture(), isWalking, isUsingBall, state.CharacterPosition.X - _lastDrawnPosition.X);
+        _characterWindow.SetPresentation(pose, _simulation.GetGesture(), isWalking, isUsingBall, _simulation.IsHobbyWorking, state.CharacterPosition.X - _lastDrawnPosition.X);
         FURNITURE_WINDOWS[FURNITURE_KIND.BALL].SetInUse(isUsingBall);
+        GardenPlant? plant = state.Experience.Plants.LastOrDefault(entry => entry.Id == state.Activity.ProjectId) ?? state.Experience.Plants.LastOrDefault();
+        FURNITURE_WINDOWS[FURNITURE_KIND.PLANTER].SetPlant(plant);
+        RenderExperience();
         if (!_characterWindow.IsPointerInteractionActive)
         {
             _characterWindow.MoveToAnchor(state.CharacterPosition);
@@ -364,10 +475,30 @@ public partial class App : Application
         }
     }
 
-    private void UpdateTraySaveStatus()
+    private void RenderExperience()
+    {
+        if (_experienceWindow is not { IsVisible: true } window || window.WindowState == WindowState.Minimized)
+        {
+            return;
+        }
+        if (_simulation.GetFlowerDrawing() is { OfferedAtUtc: null, DeferredAtUtc: null, ReceivedAtUtc: null } drawing && _simulation.ShowFlowerDrawing(drawing.Id))
+        {
+            UpdateTraySaveStatus();
+        }
+        window.Render(_simulation.State, _simulation.GetDiary);
+    }
+
+    private void SaveInteraction(string status)
+    {
+        string? error = UpdateTraySaveStatus();
+        _experienceWindow?.ShowStatus(error is null ? status : $"{status} 저장 오류 · {error}");
+    }
+
+    private string? UpdateTraySaveStatus()
     {
         string? error = SaveNow();
         _trayIcon!.Text = error is null ? "Little Someone" : "Little Someone · 저장 오류";
+        return error;
     }
 
     private string? SaveNow()

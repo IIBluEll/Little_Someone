@@ -152,7 +152,8 @@ public partial class ActivityEditorWindow : Window
             ActivityContent.Validate(definitions);
             DAILY_CONDITION condition = (_conditionDrop.SelectedItem as ComboBoxItem)?.Tag is DAILY_CONDITION selectedCondition ? selectedCondition : DAILY_CONDITION.ORDINARY;
             ACTIVITY_KIND? lastActivity = (_lastActivityDrop.SelectedItem as ComboBoxItem)?.Tag is ACTIVITY_KIND selectedActivity ? selectedActivity : null;
-            BehaviorContext context = new(condition, lastActivity, _cushionToggle.IsChecked == true, _walkAreaToggle.IsChecked == true, _bedToggle.IsChecked == true, _ballToggle.IsChecked == true, _nightToggle.IsChecked == true);
+            BehaviorContext context = new(condition, lastActivity, _cushionToggle.IsChecked == true, _walkAreaToggle.IsChecked == true, _bedToggle.IsChecked == true, _ballToggle.IsChecked == true,
+                _nightToggle.IsChecked == true, _drawingToggle.IsChecked == true, _gardenToggle.IsChecked == true, (int)_drawingInterestSlider.Value, (int)_gardenInterestSlider.Value, _flowerGoalToggle.IsChecked == true);
             ActivityCandidate[] candidates = BehaviorSelector.Evaluate(definitions, context);
             int total = candidates.Sum(candidate => candidate.Score);
             _drawBtn.IsEnabled = total > 0;
@@ -214,6 +215,8 @@ public partial class ActivityEditorWindow : Window
             ACTIVITY_KIND.SLEEP when context.BedAvailable => "침대에서 낮잠",
             ACTIVITY_KIND.SLEEP when context.CushionAvailable => "방석에서 낮잠",
             ACTIVITY_KIND.SLEEP => "제자리 낮잠",
+            ACTIVITY_KIND.DRAW => context.FlowerGoalPending ? "꽃 그림 목표 진행" : "그림을 그릴 수 있음",
+            ACTIVITY_KIND.GARDEN => "식물을 돌볼 수 있음",
             _ => "산책 가능"
         };
         return new CandidateRow(GetActivityName(candidate.Definition.Kind), candidate.Definition.BaseWeight, candidate.ConditionBonus, candidate.ContextBonus, -candidate.RepeatPenalty, candidate.DurationSeconds, candidate.Score, probability, candidate.ExclusionReason ?? location);
@@ -227,6 +230,8 @@ public partial class ActivityEditorWindow : Window
             ACTIVITY_KIND.WALK => "산책",
             ACTIVITY_KIND.PLAY => "혼자 놀기",
             ACTIVITY_KIND.SLEEP => "낮잠",
+            ACTIVITY_KIND.DRAW => "그림",
+            ACTIVITY_KIND.GARDEN => "원예",
             _ => kind.ToString()
         };
     }

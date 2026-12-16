@@ -30,6 +30,30 @@
                 <Path Data="M 54 53 C 61 49 68 39 69 32 L 75 36 C 75 45 69 53 61 57 Z" Fill="#FFF1B2" />
                 <Rectangle Canvas.Left="54" Canvas.Top="36" Width="7" Height="3" Fill="#FFE0C7" />
             </Canvas>
+            <Canvas x:Name="_drawingDeskCanvas">
+                <Rectangle Canvas.Left="24" Canvas.Top="43" Width="8" Height="24" Fill="#805D4B" />
+                <Rectangle Canvas.Left="96" Canvas.Top="43" Width="8" Height="24" Fill="#805D4B" />
+                <Rectangle Canvas.Left="20" Canvas.Top="28" Width="88" Height="22" RadiusX="3" RadiusY="3"
+                           Fill="#DFAC7D" Stroke="#805D4B" StrokeThickness="3" />
+                <Rectangle Canvas.Left="50" Canvas.Top="31" Width="29" Height="13" Fill="#FFF3DC" />
+                <Rectangle Canvas.Left="82" Canvas.Top="34" Width="14" Height="4" Fill="#C26679" />
+            </Canvas>
+            <Canvas x:Name="_planterCanvas">
+                <Path Data="M 47 47 L 81 47 L 76 66 L 52 66 Z" Fill="#C47C65" Stroke="#734C4A" StrokeThickness="3" />
+                <Rectangle Canvas.Left="45" Canvas.Top="42" Width="38" Height="10" RadiusX="3" RadiusY="3" Fill="#E09A80" Stroke="#734C4A" StrokeThickness="2" />
+                <Rectangle Canvas.Left="50" Canvas.Top="43" Width="28" Height="4" Fill="#715449" />
+                <Canvas x:Name="_sproutCanvas" Visibility="Collapsed">
+                    <Rectangle Canvas.Left="62" Canvas.Top="32" Width="4" Height="13" Fill="#577E52" />
+                    <Ellipse Canvas.Left="53" Canvas.Top="31" Width="12" Height="7" Fill="#7FA96D" />
+                    <Ellipse Canvas.Left="64" Canvas.Top="27" Width="12" Height="8" Fill="#90BD75" />
+                </Canvas>
+                <Canvas x:Name="_flowerCanvas" Visibility="Collapsed">
+                    <Rectangle Canvas.Left="62" Canvas.Top="20" Width="4" Height="17" Fill="#577E52" />
+                    <Ellipse Canvas.Left="53" Canvas.Top="17" Width="14" Height="12" Fill="#E490AC" />
+                    <Ellipse Canvas.Left="62" Canvas.Top="12" Width="14" Height="14" Fill="#F7ABB9" />
+                    <Ellipse Canvas.Left="62" Canvas.Top="21" Width="7" Height="7" Fill="#FFE2A0" />
+                </Canvas>
+            </Canvas>
             <Rectangle x:Name="_editingOutline" Canvas.Left="6" Canvas.Top="14" Width="116" Height="62"
                        RadiusX="6" RadiusY="6" Stroke="#54C7FE" StrokeThickness="2"
                        StrokeDashArray="3,2" Visibility="Collapsed" IsHitTestVisible="False" />

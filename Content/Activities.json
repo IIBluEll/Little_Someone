@@ -2,5 +2,7 @@
   { "kind": "REST", "baseWeight": 45, "durationSeconds": 60 },
   { "kind": "WALK", "baseWeight": 35, "durationSeconds": 8 },
   { "kind": "PLAY", "baseWeight": 30, "durationSeconds": 5 },
-  { "kind": "SLEEP", "baseWeight": 12, "durationSeconds": 75 }
+  { "kind": "SLEEP", "baseWeight": 12, "durationSeconds": 75 },
+  { "kind": "DRAW", "baseWeight": 32, "durationSeconds": 22 },
+  { "kind": "GARDEN", "baseWeight": 30, "durationSeconds": 18 }
 ]
