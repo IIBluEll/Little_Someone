@@ -1,0 +1,26 @@
+# Visual Studio and local settings
+.vs/
+*.user
+*.suo
+*.rsuser
+*.sln.docstates
+.idea/
+
+# .NET build and test output
+[Bb]in/
+[Oo]bj/
+artifacts/
+TestResults/
+*.binlog
+*.nupkg
+*.snupkg
+
+# Local credentials and signing keys
+.env
+.env.local
+*.pfx
+*.snk
+
+# Windows
+Thumbs.db
+Desktop.ini
