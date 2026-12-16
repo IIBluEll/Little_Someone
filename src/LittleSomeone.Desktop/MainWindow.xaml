@@ -1,7 +1,13 @@
-<Window x:Class="LittleSomeone.Desktop.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Little Someone" Width="640" Height="360"
-        WindowStartupLocation="CenterScreen">
-    <Grid />
-</Window>
+<local:OverlayWindow x:Class="LittleSomeone.Desktop.MainWindow"
+                     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                     xmlns:local="clr-namespace:LittleSomeone.Desktop"
+                     Title="Little Someone" Width="88" Height="88" Topmost="True">
+    <Canvas x:Name="_characterCanvas" RenderOptions.EdgeMode="Aliased">
+        <Rectangle Canvas.Left="12" Canvas.Top="16" Width="64" Height="60" RadiusX="19" RadiusY="19"
+                   Fill="#96DEBC" Stroke="#254E45" StrokeThickness="3" />
+        <Rectangle Canvas.Left="30" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
+        <Rectangle Canvas.Left="52" Canvas.Top="39" Width="6" Height="8" Fill="#254E45" />
+        <Rectangle Canvas.Left="39" Canvas.Top="54" Width="10" Height="3" Fill="#254E45" />
+    </Canvas>
+</local:OverlayWindow>
