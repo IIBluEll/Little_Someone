@@ -1,6 +1,10 @@
 using System.Windows;
+using System.Windows.Controls;
+using System.IO;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using LittleSomeone.Core;
 
 namespace LittleSomeone.Desktop;
@@ -12,7 +16,10 @@ public partial class MainWindow : OverlayWindow
     private bool _isWalking;
     private bool _isUsingBall;
     private bool _isHobbyWorking;
+    private readonly Dictionary<ACTIVITY_KIND, (AnimationDefinition Definition, BitmapSource[] Frames, BitmapSource[]? Overlay)> SPRITES = [];
     internal event EventHandler? Petted;
+    internal event EventHandler? DrawingNoticeClicked;
+    internal bool HasSprites => SPRITES.Count > 0;
     protected override WorldPoint WindowAnchor => new(44, 76);
 
     public MainWindow()
@@ -24,6 +31,110 @@ public partial class MainWindow : OverlayWindow
     {
         _characterCanvas.BeginAnimation(OpacityProperty, new DoubleAnimation(0.58, 1, TimeSpan.FromMilliseconds(300)));
         Petted?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void SetOverlayMode(bool topmost, bool clickThrough)
+    {
+        Topmost = topmost;
+        SetClickThrough(clickThrough);
+    }
+
+    internal void SetAppearance(PersonalLife life)
+    {
+        Brush fill = life.BodyColor switch
+        {
+            PREFERRED_COLOR.RED => Brushes.LightCoral,
+            PREFERRED_COLOR.GREEN => new SolidColorBrush(Color.FromRgb(150, 222, 188)),
+            PREFERRED_COLOR.YELLOW => Brushes.Khaki,
+            PREFERRED_COLOR.PURPLE => Brushes.Plum,
+            _ => Brushes.LightSkyBlue
+        };
+        _standingBody.Fill = _sittingBody.Fill = _sleepingBody.Fill = fill;
+        _leftEye.RadiusX = _leftEye.RadiusY = _rightEye.RadiusX = _rightEye.RadiusY = life.RoundEyes ? 3 : 0;
+        _leftSittingEye.RadiusX = _leftSittingEye.RadiusY = _rightSittingEye.RadiusX = _rightSittingEye.RadiusY = life.RoundEyes ? 3 : 0;
+    }
+
+    internal void LoadSprites(LifeContent content, string assetDirectory)
+    {
+        foreach (AnimationDefinition animation in content.Animations)
+        {
+            string path = Path.Combine(assetDirectory, animation.Image);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+            try
+            {
+                BitmapSource[] frames = ReadSpriteFrames(path, animation.Frames);
+                BitmapSource[]? overlay = null;
+                if (animation.OverlayImage is { } file && File.Exists(Path.Combine(assetDirectory, file)))
+                {
+                    overlay = ReadSpriteFrames(Path.Combine(assetDirectory, file), animation.Frames);
+                }
+                SPRITES[animation.Activity] = (animation, frames, overlay);
+            }
+            catch (Exception exception) when (exception is IOException or NotSupportedException or ArgumentException or InvalidOperationException or FormatException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.WriteLine($"스프라이트를 읽을 수 없습니다. {animation.Id} · {exception.Message}");
+            }
+        }
+    }
+
+    private static BitmapSource[] ReadSpriteFrames(string path, SpriteFrame[] frames)
+    {
+        using FileStream source = File.OpenRead(path);
+        BitmapImage image = new();
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = source;
+        image.EndInit();
+        if (frames.Any(frame => frame.X + frame.Width > image.PixelWidth || frame.Y + frame.Height > image.PixelHeight))
+        {
+            throw new IOException("스프라이트 프레임이 이미지 밖에 있습니다.");
+        }
+        return frames.Select(frame => (BitmapSource)new CroppedBitmap(image, new Int32Rect(frame.X, frame.Y, frame.Width, frame.Height))).ToArray();
+    }
+
+    internal void SetSprite(ACTIVITY_KIND? activity, TimeSpan elapsed)
+    {
+        bool showing = false;
+        bool showingOverlay = false;
+        if (activity is { } kind && SPRITES.TryGetValue(kind, out var sprite))
+        {
+            int index = sprite.Definition.GetFrameIndex(elapsed);
+            _spriteImg.Source = sprite.Frames[index];
+            SpriteFrame frame = sprite.Definition.Frames[index];
+            Canvas.SetLeft(_spriteImg, 8 + frame.OffsetX);
+            Canvas.SetTop(_spriteImg, 4 + frame.OffsetY);
+            if (sprite.Overlay is { } overlay)
+            {
+                _spriteOverlayImg.Source = overlay[index];
+                Canvas.SetLeft(_spriteOverlayImg, 8 + frame.OffsetX);
+                Canvas.SetTop(_spriteOverlayImg, 4 + frame.OffsetY);
+                showingOverlay = true;
+            }
+            showing = true;
+        }
+        _spriteImg.Visibility = showing ? Visibility.Visible : Visibility.Collapsed;
+        _spriteOverlayImg.Visibility = showingOverlay ? Visibility.Visible : Visibility.Collapsed;
+        _standingCanvas.Opacity = _sittingCanvas.Opacity = _sleepingCanvas.Opacity = _hobbyCanvas.Opacity = showing ? 0 : 1;
+        bool extraHobby = activity is { } active && PersonalLife.ToolFor(active).HasValue;
+        _activityTag.Visibility = extraHobby && !showing ? Visibility.Visible : Visibility.Collapsed;
+        if (extraHobby && !showing)
+        {
+            _activityLabel.Text = PersonalLife.ActivityName(activity!.Value);
+        }
+    }
+
+    internal void SetDrawingNotice(bool show)
+    {
+        _drawingNotice.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnDrawingNoticeActioned(object sender, MouseButtonEventArgs args)
+    {
+        args.Handled = true;
+        DrawingNoticeClicked?.Invoke(this, EventArgs.Empty);
     }
 
     internal void SetPresentation(ACTIVITY_KIND? pose, ACTIVITY_GESTURE gesture, bool isWalking, bool isUsingBall, bool isHobbyWorking, double horizontalMovement)

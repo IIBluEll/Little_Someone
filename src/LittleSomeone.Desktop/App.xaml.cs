@@ -36,6 +36,8 @@ public partial class App : Application
             string contentPath = Path.Combine(AppContext.BaseDirectory, "Content", "Activities.json");
             using FileStream contentStream = File.OpenRead(contentPath);
             ActivityDefinition[] definitions = ActivityContent.Read(contentStream);
+            _definitions = definitions;
+            _content = LoadLifeContent();
             _saveService = new SaveService();
             (SaveData? data, bool fromBackup) = _saveService.Load();
             if (fromBackup && data is not null && !ConfirmRecovery(data))
@@ -56,6 +58,9 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs eventArgs)
     {
         GAME_TIMER.Stop();
+        SOUND_PLAYER.Close();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnSystemDisplayChangedActioned;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChangedActioned;
         _trayIcon?.ContextMenuStrip?.Dispose();
         _trayIcon?.Dispose();
         _saveService?.Dispose();
@@ -64,6 +69,13 @@ public partial class App : Application
 
     private void StartSession(SaveData? data, ActivityDefinition[] definitions)
     {
+        _preferences = data?.Preferences ?? new DesktopPreferences();
+        FirstMeetingWindow? meeting = data is null ? new FirstMeetingWindow() : null;
+        if (meeting is not null && meeting.ShowDialog() != true)
+        {
+            Shutdown();
+            return;
+        }
         CreateOverlayWindows();
         FurnitureState[] furniture = data?.State.Furniture ?? FurnitureState.CreateDefaults(INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.CUSHION], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BED], INITIAL_FURNITURE_POSITIONS[FURNITURE_KIND.BALL]).Select(item => item with { Position = INITIAL_FURNITURE_POSITIONS[item.Kind] }).ToArray();
         FurnitureState[] fittedFurniture = furniture.Select(FitFurniture).ToArray();
@@ -71,11 +83,15 @@ public partial class App : Application
         TimeZoneInfo timeZone = TimeZoneInfo.Local;
         if (data is null)
         {
-            _simulation = GameSimulation.Create(now, timeZone, _initialCharacterPosition, fittedFurniture, definitions);
+            _simulation = GameSimulation.Create(now, timeZone, _initialCharacterPosition, fittedFurniture, definitions, _content);
+            _simulation.Meet(meeting!.CharacterName, meeting.PlayerAddress, meeting.Color, meeting.RoundEyes);
+            ApplyPlacement(_simulation.State.CharacterPosition, fittedFurniture);
         }
         else
         {
-            _simulation = new GameSimulation(data.State, data.LastSimulatedAtUtc, timeZone, definitions);
+            _simulation = new GameSimulation(data.State, data.LastSimulatedAtUtc, timeZone, definitions, _content);
+            _simulation.Focused = _preferences.Focus;
+            _simulation.EverydayTiming = _preferences.EverydayTiming;
             WorldPoint characterPosition = data.State.CharacterPosition;
             if (data.State.Activity is { Stage: ACTIVITY_STAGE.ACTIVE, TargetFurnitureId: { } targetId })
             {
@@ -87,6 +103,10 @@ public partial class App : Application
             _simulation.AdvanceOffline(now, GetLifeSpace(_simulation.State.CharacterPosition, _simulation.State.Furniture));
         }
 
+        _simulation.Focused = _preferences.Focus;
+        _simulation.EverydayTiming = _preferences.EverydayTiming;
+        _characterWindow.SetAppearance(_simulation.Life);
+        UpdateEnvironment(force: true);
         TryStartActivity();
         _lastUpdateTimestamp = TIME_PROVIDER.GetTimestamp();
         WriteSave();
@@ -96,12 +116,15 @@ public partial class App : Application
         _characterWindow.DragStarted += OnCharacterLiftActioned;
         _characterWindow.DragFinished += OnCharacterDropActioned;
         _characterWindow.Petted += OnCharacterPetActioned;
+        _characterWindow.DrawingNoticeClicked += OnExperienceActioned;
         foreach (FurnitureWindow window in FURNITURE_WINDOWS.Values)
         {
             window.DragFinished += OnFurnitureDropActioned;
         }
         GAME_TIMER.Tick += OnGameTickActioned;
         CreateTray();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnSystemDisplayChangedActioned;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChangedActioned;
         GAME_TIMER.Start();
     }
 
@@ -117,6 +140,7 @@ public partial class App : Application
             FURNITURE_WINDOWS.Add(kind, window);
         }
         _characterWindow = new MainWindow { Left = Math.Max(area.Left, area.Right - 172), Top = Math.Max(area.Top, area.Bottom - 225) };
+        _characterWindow.LoadSprites(_content, Path.Combine(AppContext.BaseDirectory, "Content", "Assets"));
         _characterWindow.Show();
         _initialCharacterPosition = _characterWindow.GetAnchorPosition();
         _lastDrawnPosition = _initialCharacterPosition;
@@ -139,7 +163,7 @@ public partial class App : Application
             }
             _isEditing = edit.Checked;
             furniture.Enabled = edit.Checked;
-            RenderFurniture();
+            UpdateOverlayVisibility();
             if (!_isEditing)
             {
                 UpdateTraySaveStatus();
@@ -152,6 +176,7 @@ public partial class App : Application
         menu.Items.Add(edit);
         menu.Items.Add(furniture);
         menu.Items.Add("생활 기록과 선물", null, OnExperienceActioned);
+        AddEnvironmentMenus(menu);
         menu.Items.Add("위치 되돌리기", null, OnResetPositionActioned);
         menu.Items.Add("종료", null, OnExitActioned);
         _trayIcon = new Forms.NotifyIcon { Icon = SystemIcons.Application, Text = "Little Someone", ContextMenuStrip = menu, Visible = true };
@@ -162,6 +187,7 @@ public partial class App : Application
         Forms.ToolStripMenuItem itemMenu = new(window.FurnitureName);
         Forms.ToolStripMenuItem placement = new("배치");
         Forms.ToolStripMenuItem placementLock = new("위치 잠금");
+        Forms.ToolStripMenuItem pin = new("다른 창 위에 고정");
         Forms.ToolStripMenuItem sizes = new("크기");
         foreach (int percent in new[] { 75, 100, 125, 150 })
         {
@@ -171,14 +197,21 @@ public partial class App : Application
         }
         placement.Click += (_, _) => ChangeFurniture(window, item => item with { IsPlaced = !item.IsPlaced });
         placementLock.Click += (_, _) => ChangeFurniture(window, item => item with { IsLocked = !item.IsLocked });
+        pin.Click += (_, _) =>
+        {
+            FURNITURE_KIND[] pinned = _preferences.Pinned ?? [];
+            SetPreferences(_preferences with { Pinned = pinned.Contains(window.Kind) ? pinned.Where(kind => kind != window.Kind).ToArray() : [.. pinned, window.Kind] });
+        };
         itemMenu.DropDownItems.Add(placement);
         itemMenu.DropDownItems.Add(placementLock);
+        itemMenu.DropDownItems.Add(pin);
         itemMenu.DropDownItems.Add(sizes);
         itemMenu.DropDownOpening += (_, _) =>
         {
             FurnitureState item = GetFurniture(window.Kind);
             placement.Checked = item.IsPlaced;
             placementLock.Checked = item.IsLocked;
+            pin.Checked = _preferences.Pinned?.Contains(window.Kind) == true;
             foreach (Forms.ToolStripMenuItem size in sizes.DropDownItems)
             {
                 size.Checked = size.Tag is int percent && percent == item.ScalePercent;
@@ -189,12 +222,14 @@ public partial class App : Application
 
     private void OnGameTickActioned(object? sender, EventArgs eventArgs)
     {
+        UpdateEnvironment();
         int before = _simulation.State.Experience.Memories.Length;
+        int priorMoments = _simulation.Life.Moments.Length;
         AdvanceToNow();
         TryStartActivity();
         RefreshCharacter();
         bool isDragging = _characterWindow.IsPointerInteractionActive || FURNITURE_WINDOWS.Values.Any(window => window.IsPointerInteractionActive);
-        bool hasNewMemory = _simulation.State.Experience.Memories.Length > before;
+        bool hasNewMemory = _simulation.State.Experience.Memories.Length > before || _simulation.Life.Moments.Length > priorMoments;
         if (!isDragging && (hasNewMemory || TIME_PROVIDER.GetElapsedTime(_lastSaveAttemptTimestamp, _lastUpdateTimestamp) >= SAVE_INTERVAL))
         {
             UpdateTraySaveStatus();
@@ -214,8 +249,30 @@ public partial class App : Application
             _experienceWindow.TalkRequested += OnTalkActioned;
             _experienceWindow.NamesSubmitted += OnNamesActioned;
             _experienceWindow.ColorSubmitted += OnColorActioned;
+            _experienceWindow.ProposalRequested += kind =>
+            {
+                AdvanceToNow();
+                if (_simulation.Propose(kind))
+                {
+                    SaveInteraction("하던 일을 마친 뒤 함께할 활동을 생각해 봅니다.");
+                }
+                else
+                {
+                    _experienceWindow?.ShowStatus("이 활동에 사용할 물건이 필요합니다.");
+                }
+            };
+            _experienceWindow.BirthdaySubmitted += birthday =>
+            {
+                AdvanceToNow();
+                _simulation.SetBirthday(birthday);
+                SaveInteraction("생일 설정을 저장했습니다.");
+            };
             _experienceWindow.Closed += (_, _) => _experienceWindow = null;
             _experienceWindow.Show();
+        }
+        if (_experienceWindow.WindowState == WindowState.Minimized)
+        {
+            _experienceWindow.WindowState = WindowState.Normal;
         }
         RenderExperience();
         _experienceWindow.Activate();
@@ -225,6 +282,7 @@ public partial class App : Application
     {
         AdvanceToNow();
         _simulation.Give(kind);
+        PresentInteraction("gift");
         SaveInteraction("선물을 보관함에 넣었습니다.");
         RenderExperience();
     }
@@ -316,6 +374,7 @@ public partial class App : Application
     {
         AdvanceToNow();
         _simulation.Pet();
+        PresentInteraction("pet");
         RefreshCharacter();
     }
 
@@ -402,8 +461,8 @@ public partial class App : Application
         foreach (FurnitureState item in _simulation.State.Furniture)
         {
             FurnitureWindow window = FURNITURE_WINDOWS[item.Kind];
-            window.SetEditing(_isEditing, item.IsLocked);
-            if (item.IsPlaced)
+            window.SetEditing(_isEditing, item.IsLocked, _preferences.Pinned?.Contains(item.Kind) == true);
+            if (item.IsPlaced && !OverlaysHidden && (!_preferences.HideFurniture || _isEditing))
             {
                 if (!window.IsVisible)
                 {
@@ -421,20 +480,32 @@ public partial class App : Application
     private void RefreshCharacter()
     {
         GameState state = _simulation.State;
+        RenderExperience();
+        if (OverlaysHidden)
+        {
+            GAME_TIMER.Interval = TimeSpan.FromSeconds(1);
+            return;
+        }
         ACTIVITY_KIND? pose = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.ACTIVE ? state.Activity.Kind : null;
         bool isWalking = !_simulation.IsDragging && state.Activity.Stage == ACTIVITY_STAGE.MOVING;
         bool isUsingBall = pose == ACTIVITY_KIND.PLAY && state.Activity.TargetFurnitureId.HasValue;
         _characterWindow.SetPresentation(pose, _simulation.GetGesture(), isWalking, isUsingBall, _simulation.IsHobbyWorking, state.CharacterPosition.X - _lastDrawnPosition.X);
+        _characterWindow.SetSprite(pose ?? (isWalking ? ACTIVITY_KIND.WALK : null), state.Activity.TimeInStage);
+        bool hasDrawing = _simulation.GetFlowerDrawing() is { DeferredAtUtc: null, ReceivedAtUtc: null };
+        FurnitureWindow drawingDesk = FURNITURE_WINDOWS[FURNITURE_KIND.DRAWING_DESK];
+        drawingDesk.ShowWork(_preferences.DisplayWorkOnDesk && hasDrawing);
+        UpdateCharacterLayer(state);
+        _characterWindow.SetDrawingNotice(!_preferences.Focus && !_preferences.Observe && !isWalking && !_simulation.IsDragging && hasDrawing && _experienceWindow is not { IsVisible: true });
+        RefreshInteraction(state);
         FURNITURE_WINDOWS[FURNITURE_KIND.BALL].SetInUse(isUsingBall);
         GardenPlant? plant = state.Experience.Plants.LastOrDefault(entry => entry.Id == state.Activity.ProjectId) ?? state.Experience.Plants.LastOrDefault();
         FURNITURE_WINDOWS[FURNITURE_KIND.PLANTER].SetPlant(plant);
-        RenderExperience();
         if (!_characterWindow.IsPointerInteractionActive)
         {
             _characterWindow.MoveToAnchor(state.CharacterPosition);
             _lastDrawnPosition = state.CharacterPosition;
         }
-        GAME_TIMER.Interval = isWalking ? WALK_INTERVAL : LIFE_INTERVAL;
+        GAME_TIMER.Interval = isWalking || _characterWindow.HasSprites ? WALK_INTERVAL : LIFE_INTERVAL;
     }
 
     private FurnitureState GetFurniture(FURNITURE_KIND kind)
@@ -451,14 +522,14 @@ public partial class App : Application
 
     private WorldPoint FitFurniturePosition(FurnitureWindow window, WorldPoint position)
     {
-        return window.FitAnchorToWorkArea(_characterWindow.FitAnchorToWorkArea(position));
+        return AllowedScreens.Select(screen => window.GetAnchorBounds(screen).Clamp(position)).MinBy(candidate => candidate.DistanceTo(position));
     }
 
     private LifeSpace GetLifeSpace(WorldPoint characterPosition, FurnitureState[] furniture)
     {
         FurnitureState bed = furniture.First(item => item.Kind == FURNITURE_KIND.BED);
         WorldBounds? bedArea = bed.IsPlaced ? FURNITURE_WINDOWS[FURNITURE_KIND.BED].GetBedArea(bed.Position) : null;
-        return new LifeSpace(_characterWindow.GetAnchorBounds(characterPosition), bedArea);
+        return BuildLifeSpace(characterPosition, bedArea);
     }
 
     private void ApplyPlacement(WorldPoint characterPosition, FurnitureState[] furniture)
@@ -517,7 +588,7 @@ public partial class App : Application
     private void WriteSave()
     {
         _lastSaveAttemptTimestamp = TIME_PROVIDER.GetTimestamp();
-        _saveService!.Write(_simulation.State, _simulation.LastSimulatedAtUtc, TIME_PROVIDER.GetUtcNow());
+        _saveService!.Write(_simulation.State, _simulation.LastSimulatedAtUtc, TIME_PROVIDER.GetUtcNow(), _preferences);
     }
 
     private static bool IsSaveError(Exception exception)

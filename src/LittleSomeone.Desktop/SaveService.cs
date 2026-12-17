@@ -5,11 +5,11 @@ using LittleSomeone.Core;
 
 namespace LittleSomeone.Desktop;
 
-internal sealed record SaveData(int Version, DateTimeOffset LastSavedAtUtc, DateTimeOffset LastSimulatedAtUtc, GameState State);
+internal sealed record SaveData(int Version, DateTimeOffset LastSavedAtUtc, DateTimeOffset LastSimulatedAtUtc, GameState State, DesktopPreferences? Preferences = null);
 
 internal sealed class SaveService : IDisposable
 {
-    private const int SAVE_VERSION = 5;
+    private const int SAVE_VERSION = 6;
     private static readonly TimeSpan LEGACY_REST_LIMIT = TimeSpan.FromMinutes(1);
     internal static readonly string SAVE_DIRECTORY = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LittleSomeone");
     private static readonly JsonSerializerOptions JSON_OPTIONS = new() { WriteIndented = true, RespectRequiredConstructorParameters = true };
@@ -70,14 +70,14 @@ internal sealed class SaveService : IDisposable
         return (null, false);
     }
 
-    internal void Write(GameState state, DateTimeOffset lastSimulatedAtUtc, DateTimeOffset utcNow)
+    internal void Write(GameState state, DateTimeOffset lastSimulatedAtUtc, DateTimeOffset utcNow, DesktopPreferences? preferences = null)
     {
         string tempPath = Path.Combine(DIRECTORY_PATH, $"save-{Guid.NewGuid():N}.tmp");
         try
         {
             using (FileStream stream = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                JsonSerializer.Serialize(stream, new SaveData(SAVE_VERSION, utcNow, lastSimulatedAtUtc, state), JSON_OPTIONS);
+                JsonSerializer.Serialize(stream, new SaveData(SAVE_VERSION, utcNow, lastSimulatedAtUtc, state, preferences), JSON_OPTIONS);
                 stream.Flush(flushToDisk: true);
             }
             if (Read(tempPath) is null)
@@ -118,6 +118,44 @@ internal sealed class SaveService : IDisposable
         }
     }
 
+    internal SaveData Import(string path)
+    {
+        return Read(path) ?? throw new FileNotFoundException("가져올 저장본을 찾을 수 없습니다.", path);
+    }
+
+    internal void Export(string path, GameState state, DateTimeOffset simulatedAtUtc, DateTimeOffset utcNow, DesktopPreferences preferences)
+    {
+        string directory = Path.GetFullPath(DIRECTORY_PATH);
+        string destination = Path.GetFullPath(path);
+        string relative = Path.GetRelativePath(directory, destination);
+        if (relative == "." || (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) && relative != ".."))
+        {
+            throw new IOException("내보내는 파일은 게임 저장 폴더 밖에 두어 주세요.");
+        }
+        string tempPath = destination + $".{Guid.NewGuid():N}.tmp";
+        try
+        {
+            using (FileStream output = new(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(output, new SaveData(SAVE_VERSION, utcNow, simulatedAtUtc, state, preferences), JSON_OPTIONS);
+                output.Flush(flushToDisk: true);
+            }
+            _ = Import(tempPath);
+            File.Move(tempPath, destination, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(tempPath);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // Preserve the export error if cleanup fails.
+            }
+        }
+    }
+
     public void Dispose()
     {
         SAVE_LOCK.Dispose();
@@ -151,7 +189,7 @@ internal sealed class SaveService : IDisposable
             }
             SaveData? data = versionNumber switch
             {
-                1 or 2 or 3 or 4 => ReadLegacySave(root, versionNumber),
+                1 or 2 or 3 or 4 or 5 => ReadLegacySave(root, versionNumber),
                 SAVE_VERSION => root.Deserialize<SaveData>(JSON_OPTIONS),
                 _ => throw new NotSupportedException($"이 버전의 Little Someone에서 저장 형식 {versionNumber}을(를) 열 수 없습니다.")
             };
@@ -192,7 +230,10 @@ internal sealed class SaveService : IDisposable
         {
             state[nameof(GameState.Experience)] = JsonSerializer.SerializeToNode(ExperienceState.EMPTY, JSON_OPTIONS);
         }
-        state[nameof(GameState.Social)] = JsonSerializer.SerializeToNode(SocialState.EMPTY, JSON_OPTIONS);
+        if (versionNumber < 5)
+        {
+            state[nameof(GameState.Social)] = JsonSerializer.SerializeToNode(SocialState.EMPTY, JSON_OPTIONS);
+        }
         upgrade[nameof(SaveData.Version)] = SAVE_VERSION;
         return upgrade.Deserialize<SaveData>(JSON_OPTIONS);
     }
@@ -249,13 +290,35 @@ internal sealed class SaveService : IDisposable
         {
             return false;
         }
+        if (data.Preferences is { } settings && !settings.IsValid() || state.Life is { } life && !IsValidLife(life, state))
+        {
+            return false;
+        }
         return activity.Stage switch
         {
             ACTIVITY_STAGE.WAITING => activity.Kind is null && activity.RemainingActivity == TimeSpan.Zero && activity.Waypoints.Length == 0,
             ACTIVITY_STAGE.MOVING => IsValidMovement(activity),
-            ACTIVITY_STAGE.ACTIVE => (activity.Kind is ACTIVITY_KIND.REST or ACTIVITY_KIND.PLAY or ACTIVITY_KIND.SLEEP or ACTIVITY_KIND.DRAW or ACTIVITY_KIND.GARDEN) && activity.RemainingActivity > TimeSpan.Zero && state.CharacterPosition == activity.Destination && activity.Waypoints.Length == 0,
+            ACTIVITY_STAGE.ACTIVE => activity.Kind is { } kind && Enum.IsDefined(kind) && kind != ACTIVITY_KIND.WALK && activity.RemainingActivity > TimeSpan.Zero && state.CharacterPosition == activity.Destination && activity.Waypoints.Length == 0,
             _ => false
         };
+    }
+
+    private static bool IsValidLife(PersonalLife life, GameState state)
+    {
+        return life.Temperament is { } temperament && temperament.IsValid() && life.Learned is { } learned && learned.IsValid() &&
+            Enum.IsDefined(life.BodyColor) && Enum.IsDefined(life.Mood) && (life.MetAtUtc is null || life.MetAtUtc >= state.BornAtUtc) &&
+            IsValidHabit(life.Habit, ACTIVITY_KIND.REST, state) && IsValidHabit(life.SleepHabit, ACTIVITY_KIND.SLEEP, state) &&
+            (life.Proposal is null || Enum.IsDefined(life.Proposal.Activity)) && life.Hobbies is not null && life.Moments is not null &&
+            life.Moments.All(moment => moment is not null && !string.IsNullOrWhiteSpace(moment.Kind) && moment.Day != default &&
+                (moment.ItemId is null || state.Experience.Items.Any(owned => owned.Id == moment.ItemId))) &&
+            life.Hobbies.All(item => item is not null && item.CompletedCount >= 0 && item.Work >= TimeSpan.Zero && item.Work < PersonalLife.WorkRequired(item.Activity) &&
+                PersonalLife.ToolFor(item.Activity) is { } tool && state.Experience.Items.Any(owned => owned.Id == item.ItemId && owned.Kind == tool)) &&
+            life.Hobbies.Select(item => item.ItemId).Distinct().Count() == life.Hobbies.Length;
+    }
+
+    private static bool IsValidHabit(RestHabit? habit, ACTIVITY_KIND kind, GameState state)
+    {
+        return habit is null || (habit.Activity == kind && habit.Days is >= 1 and <= 100 && state.Furniture.Any(item => item.Id == habit.FurnitureId));
     }
 
     private static bool IsValidFurniture(FurnitureState[]? furniture)
@@ -278,6 +341,10 @@ internal sealed class SaveService : IDisposable
 
     private static bool IsValidTarget(GameState state, ActivityState activity)
     {
+        if (activity.Perching && (activity.Kind != ACTIVITY_KIND.REST || activity.TargetFurnitureId.HasValue))
+        {
+            return false;
+        }
         if (activity.TargetFurnitureId is not { } id)
         {
             return activity.Kind != ACTIVITY_KIND.GARDEN;
@@ -285,10 +352,10 @@ internal sealed class SaveService : IDisposable
         FurnitureState? item = state.Furniture.FirstOrDefault(item => item.Id == id && item.IsPlaced);
         return (activity.Kind, item?.Kind) switch
         {
-            (ACTIVITY_KIND.REST, FURNITURE_KIND.CUSHION) => activity.Destination == item!.Position,
-            (ACTIVITY_KIND.SLEEP, FURNITURE_KIND.BED or FURNITURE_KIND.CUSHION) => activity.Destination == item!.Position,
+            (ACTIVITY_KIND.REST or ACTIVITY_KIND.READ or ACTIVITY_KIND.MUSIC or ACTIVITY_KIND.GAME, FURNITURE_KIND.CUSHION) => true,
+            (ACTIVITY_KIND.SLEEP, FURNITURE_KIND.BED or FURNITURE_KIND.CUSHION) => true,
             (ACTIVITY_KIND.PLAY, FURNITURE_KIND.BALL) => true,
-            (ACTIVITY_KIND.DRAW, FURNITURE_KIND.DRAWING_DESK) => activity.Destination == item!.Position,
+            (ACTIVITY_KIND.DRAW or ACTIVITY_KIND.CRAFT, FURNITURE_KIND.DRAWING_DESK) => true,
             (ACTIVITY_KIND.GARDEN, FURNITURE_KIND.PLANTER) => true,
             _ => false
         };
@@ -346,6 +413,7 @@ internal sealed class SaveService : IDisposable
         {
             ACTIVITY_KIND.DRAW => activity.ProjectId is { } drawing && drawings.ContainsKey(drawing),
             ACTIVITY_KIND.GARDEN => activity.ProjectId is { } plant && plants.ContainsKey(plant),
+            var kind when kind is { } hobby && PersonalLife.ToolFor(hobby) is { } tool => activity.ProjectId is { } material && items.TryGetValue(material, out OwnedMaterial? owned) && owned.Kind == tool && activity.HobbyWork == TimeSpan.Zero,
             _ => activity.ProjectId is null && activity.HobbyWork == TimeSpan.Zero
         };
     }
@@ -409,7 +477,7 @@ internal sealed class SaveService : IDisposable
         {
             return false;
         }
-        return activity.Kind == ACTIVITY_KIND.WALK ? activity.RemainingActivity == activity.TravelDuration - activity.TimeInStage : activity.TargetFurnitureId.HasValue;
+        return activity.Kind == ACTIVITY_KIND.WALK ? activity.RemainingActivity == activity.TravelDuration - activity.TimeInStage : activity.TargetFurnitureId.HasValue || activity.Perching;
     }
 
     private static bool IsScreenPoint(WorldPoint position)

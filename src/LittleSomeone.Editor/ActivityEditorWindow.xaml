@@ -37,6 +37,7 @@
                 <TextBlock x:Name="_pathTxt" Margin="0,3,0,0" Foreground="#45566C" TextTrimming="CharacterEllipsis" />
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="생활 콘텐츠…" Click="OnLifeContentActioned" />
                 <Button Content="열기" Click="OnOpenActioned" />
                 <Button x:Name="_saveBtn" Content="저장" Click="OnSaveActioned" IsEnabled="False" />
             </StackPanel>
@@ -49,6 +50,7 @@
                     <DataGridTextColumn Header="활동" Binding="{Binding Name}" IsReadOnly="True" Width="*" />
                     <DataGridTextColumn Header="기본 가중치" Binding="{Binding BaseWeight, UpdateSourceTrigger=PropertyChanged}" Width="150" />
                     <DataGridTextColumn Header="지속 시간(초)" Binding="{Binding DurationSeconds, UpdateSourceTrigger=PropertyChanged}" Width="150" />
+                    <DataGridTextColumn Header="느긋한 리듬(초)" Binding="{Binding EverydaySeconds, UpdateSourceTrigger=PropertyChanged}" Width="150" />
                 </DataGrid.Columns>
             </DataGrid>
 
@@ -87,6 +89,8 @@
                 <CheckBox x:Name="_drawingToggle" Content="그림 도구 있음" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
                 <CheckBox x:Name="_gardenToggle" Content="화분과 씨앗 있음" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
                 <CheckBox x:Name="_flowerGoalToggle" Content="꽃 그림 목표" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
+                <CheckBox x:Name="_extraToolsToggle" Content="책 등 추가 취미 도구" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
+                <CheckBox x:Name="_longDurationToggle" Content="느긋한 리듬" Margin="0,4,12,0" Checked="OnContextChangedActioned" Unchecked="OnContextChangedActioned" />
                 <Label Content="그림 관심" Target="{Binding ElementName=_drawingInterestSlider}" Padding="0,2,5,0" />
                 <Slider x:Name="_drawingInterestSlider" Width="88" Maximum="40" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="OnContextChangedActioned" Margin="0,3,12,0" />
                 <Label Content="원예 관심" Target="{Binding ElementName=_gardenInterestSlider}" Padding="0,2,5,0" />

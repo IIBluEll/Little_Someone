@@ -33,4 +33,4 @@ public readonly record struct WorldBounds(double Left, double Top, double Right,
     }
 }
 
-public sealed record GameState(Guid CharacterId, DateTimeOffset BornAtUtc, WorldPoint CharacterPosition, FurnitureState[] Furniture, DateOnly ConditionDate, DAILY_CONDITION DailyCondition, ActivityState Activity, DateTimeOffset? LastPettedAtUtc, ACTIVITY_KIND? LastCompletedActivity, ExperienceState Experience, SocialState Social);
+public sealed record GameState(Guid CharacterId, DateTimeOffset BornAtUtc, WorldPoint CharacterPosition, FurnitureState[] Furniture, DateOnly ConditionDate, DAILY_CONDITION DailyCondition, ActivityState Activity, DateTimeOffset? LastPettedAtUtc, ACTIVITY_KIND? LastCompletedActivity, ExperienceState Experience, SocialState Social, PersonalLife? Life = null);

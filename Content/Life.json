@@ -1,0 +1,20 @@
+{
+  "dialogues": [
+    { "id": "first-crayon", "group": "talk", "text": "네가 처음 준 크레파스로 그리고 있어.", "weight": 25, "when": { "conditions": [{ "fact": "FIRST_CRAYON_IN_USE" }] } },
+    { "id": "ask-color", "group": "talk", "text": "넌 어떤 색을 좋아해?", "weight": 15, "asksForColor": true, "when": { "conditions": [{ "fact": "COLOR_UNKNOWN" }] } },
+    { "id": "offer-flower", "group": "talk", "text": "처음 본 꽃을 그렸어. 이 그림, 너한테 주고 싶어.", "weight": 15, "when": { "conditions": [{ "fact": "FLOWER_OFFERED" }] } },
+    { "id": "garden", "group": "talk", "text": "화분을 살펴보고 있었어. 조금씩 달라지는 게 재미있어.", "weight": 10, "when": { "conditions": [{ "fact": "GARDENING" }] } },
+    { "id": "greeting", "group": "talk", "text": "{player}안녕! 잠깐 이야기할까?" }
+  ],
+  "interactions": [{ "id": "talk", "trigger": "talk", "dialogueGroup": "talk" }],
+  "gestures": [
+    { "id": "rest-pause", "activity": "REST", "gesture": "NONE", "weight": 7, "seconds": 6 },
+    { "id": "rest-look", "activity": "REST", "gesture": "LOOK_AROUND", "weight": 3, "seconds": 4 },
+    { "id": "rest-feet", "activity": "REST", "gesture": "SWING_FEET", "weight": 3, "seconds": 4 },
+    { "id": "rest-doze", "activity": "REST", "gesture": "DOZE", "weight": 2, "seconds": 5 }
+  ],
+  "furniture": [
+    { "kind": "BALL", "offsetX": -30, "offsetY": 0 },
+    { "kind": "PLANTER", "offsetX": -30, "offsetY": 0 }
+  ]
+}

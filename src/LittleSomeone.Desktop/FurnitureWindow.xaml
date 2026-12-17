@@ -37,6 +37,11 @@
                            Fill="#DFAC7D" Stroke="#805D4B" StrokeThickness="3" />
                 <Rectangle Canvas.Left="50" Canvas.Top="31" Width="29" Height="13" Fill="#FFF3DC" />
                 <Rectangle Canvas.Left="82" Canvas.Top="34" Width="14" Height="4" Fill="#C26679" />
+                <Canvas x:Name="_displayedWork" Visibility="Collapsed" IsHitTestVisible="False">
+                    <Rectangle Canvas.Left="56" Canvas.Top="13" Width="19" Height="23" Fill="#FFF4D4" Stroke="#805D4B" />
+                    <Ellipse Canvas.Left="62" Canvas.Top="17" Width="7" Height="7" Fill="#DF8DA6" />
+                    <Rectangle Canvas.Left="65" Canvas.Top="23" Width="2" Height="7" Fill="#6A965C" />
+                </Canvas>
             </Canvas>
             <Canvas x:Name="_planterCanvas">
                 <Path Data="M 47 47 L 81 47 L 76 66 L 52 66 Z" Fill="#C47C65" Stroke="#734C4A" StrokeThickness="3" />

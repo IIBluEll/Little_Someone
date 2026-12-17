@@ -34,6 +34,11 @@ internal static class HobbyExperience
         {
             return state;
         }
+        return Discover(state, material, utcNow);
+    }
+
+    internal static ExperienceState Discover(ExperienceState state, MATERIAL_KIND material, DateTimeOffset utcNow)
+    {
         OwnedMaterial item = new(Guid.NewGuid(), material, ITEM_ORIGIN.DISCOVERED, utcNow, null, 0);
         return AddMemory(state with { Items = [.. state.Items, item] }, MEMORY_KIND.DISCOVERY, item.Id, null, utcNow);
     }

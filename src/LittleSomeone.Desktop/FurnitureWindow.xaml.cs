@@ -42,8 +42,9 @@ public partial class FurnitureWindow : OverlayWindow
         SetClickThrough(true);
     }
 
-    internal void SetEditing(bool isEditing, bool isLocked)
+    internal void SetEditing(bool isEditing, bool isLocked, bool pinned = false)
     {
+        Topmost = isEditing || pinned;
         if (_isEditing == isEditing && _isLocked == isLocked)
         {
             return;
@@ -51,7 +52,6 @@ public partial class FurnitureWindow : OverlayWindow
         _isEditing = isEditing;
         _isLocked = isLocked;
         SetClickThrough(!isEditing || isLocked);
-        Topmost = isEditing;
         _editingOutline.Visibility = isEditing ? Visibility.Visible : Visibility.Collapsed;
         _editingOutline.Stroke = isLocked ? Brushes.Gray : Brushes.DeepSkyBlue;
     }
@@ -91,5 +91,10 @@ public partial class FurnitureWindow : OverlayWindow
     {
         _sproutCanvas.Visibility = plant?.SproutedAtUtc is not null ? Visibility.Visible : Visibility.Collapsed;
         _flowerCanvas.Visibility = plant?.BloomedAtUtc is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void ShowWork(bool show)
+    {
+        _displayedWork.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
     }
 }

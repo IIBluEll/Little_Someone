@@ -15,6 +15,7 @@ public partial class ActivityEditorWindow : Window
 {
     private const string WINDOW_TITLE = "Little Someone 행동 편집기";
     private ActivityRow[] _rows = [];
+    private ActivityDefinition[] _savedDefinitions = [];
     private string? _filePath;
     private byte[]? _originalBytes;
 
@@ -40,6 +41,21 @@ public partial class ActivityEditorWindow : Window
         if (dialog.ShowDialog(this) == true && ConfirmDiscard())
         {
             LoadFile(dialog.FileName);
+        }
+    }
+
+    private void OnLifeContentActioned(object sender, RoutedEventArgs eventArgs)
+    {
+        try
+        {
+            ActivityDefinition[] definitions = GetDefinitions();
+            ActivityContent.Validate(definitions);
+            new ContentEditorWindow(Path.GetDirectoryName(_filePath), definitions, _savedDefinitions) { Owner = this }.ShowDialog();
+            RefreshPreview();
+        }
+        catch (JsonException exception)
+        {
+            SetFileStatus(exception.Message, isError: true);
         }
     }
 
@@ -130,6 +146,7 @@ public partial class ActivityEditorWindow : Window
     {
         _filePath = path;
         _originalBytes = originalBytes;
+        _savedDefinitions = definitions;
         _rows = definitions.Select(definition => new ActivityRow(definition)).ToArray();
         _activityGrid.ItemsSource = _rows;
         _pathTxt.Text = path;
@@ -154,7 +171,26 @@ public partial class ActivityEditorWindow : Window
             ACTIVITY_KIND? lastActivity = (_lastActivityDrop.SelectedItem as ComboBoxItem)?.Tag is ACTIVITY_KIND selectedActivity ? selectedActivity : null;
             BehaviorContext context = new(condition, lastActivity, _cushionToggle.IsChecked == true, _walkAreaToggle.IsChecked == true, _bedToggle.IsChecked == true, _ballToggle.IsChecked == true,
                 _nightToggle.IsChecked == true, _drawingToggle.IsChecked == true, _gardenToggle.IsChecked == true, (int)_drawingInterestSlider.Value, (int)_gardenInterestSlider.Value, _flowerGoalToggle.IsChecked == true);
-            ActivityCandidate[] candidates = BehaviorSelector.Evaluate(definitions, context);
+            string? directory = Path.GetDirectoryName(_filePath);
+            LifeContent? content = null;
+            if (directory is not null && File.Exists(Path.Combine(directory, "Life.json")))
+            {
+                using FileStream input = File.OpenRead(Path.Combine(directory, "Life.json"));
+                content = LifeContent.Read(input);
+            }
+            context = context with
+            {
+                Materials = _extraToolsToggle.IsChecked == true ? Enum.GetValues<MATERIAL_KIND>().ToHashSet() : null,
+                EverydayTiming = _longDurationToggle.IsChecked == true,
+                Facts = fact => fact switch
+                {
+                    LIFE_FACT.NIGHT => _nightToggle.IsChecked == true,
+                    LIFE_FACT.HAS_CUSHION => _cushionToggle.IsChecked == true,
+                    LIFE_FACT.COLOR_UNKNOWN => true,
+                    _ => false
+                }
+            };
+            ActivityCandidate[] candidates = BehaviorSelector.Evaluate(definitions, context, content);
             int total = candidates.Sum(candidate => candidate.Score);
             _drawBtn.IsEnabled = total > 0;
             _previewGrid.ItemsSource = candidates.Select(candidate => CreateCandidateRow(candidate, total, context)).ToArray();
@@ -169,7 +205,7 @@ public partial class ActivityEditorWindow : Window
                 _previewStatusTxt.Text = total == 0 ? "선택할 행동이 없어 캐릭터가 대기합니다." : string.Empty;
             }
         }
-        catch (JsonException exception)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             _saveBtn.IsEnabled = false;
             _drawBtn.IsEnabled = false;
@@ -189,7 +225,16 @@ public partial class ActivityEditorWindow : Window
             {
                 throw new JsonException($"{row.Name}의 가중치와 지속 시간을 정수로 입력해 주세요.");
             }
-            definitions[index] = new ActivityDefinition(row.Kind, weight, duration);
+            int? everyday = null;
+            if (!string.IsNullOrWhiteSpace(row.EverydaySeconds))
+            {
+                if (!int.TryParse(row.EverydaySeconds, out int seconds))
+                {
+                    throw new JsonException($"{row.Name}의 느긋한 리듬 지속 시간은 정수로 입력해 주세요.");
+                }
+                everyday = seconds;
+            }
+            definitions[index] = new ActivityDefinition(row.Kind, weight, duration, everyday);
         }
         return definitions;
     }
@@ -217,35 +262,29 @@ public partial class ActivityEditorWindow : Window
             ACTIVITY_KIND.SLEEP => "제자리 낮잠",
             ACTIVITY_KIND.DRAW => context.FlowerGoalPending ? "꽃 그림 목표 진행" : "그림을 그릴 수 있음",
             ACTIVITY_KIND.GARDEN => "식물을 돌볼 수 있음",
-            _ => "산책 가능"
+            ACTIVITY_KIND.WALK => "산책 가능",
+            _ => "도구 사용 가능"
         };
         return new CandidateRow(GetActivityName(candidate.Definition.Kind), candidate.Definition.BaseWeight, candidate.ConditionBonus, candidate.ContextBonus, -candidate.RepeatPenalty, candidate.DurationSeconds, candidate.Score, probability, candidate.ExclusionReason ?? location);
     }
 
     private static string GetActivityName(ACTIVITY_KIND kind)
     {
-        return kind switch
-        {
-            ACTIVITY_KIND.REST => "휴식",
-            ACTIVITY_KIND.WALK => "산책",
-            ACTIVITY_KIND.PLAY => "혼자 놀기",
-            ACTIVITY_KIND.SLEEP => "낮잠",
-            ACTIVITY_KIND.DRAW => "그림",
-            ACTIVITY_KIND.GARDEN => "원예",
-            _ => kind.ToString()
-        };
+        return PersonalLife.ActivityName(kind);
     }
 
     public sealed class ActivityRow(ActivityDefinition definition)
     {
         private readonly string ORIGINAL_WEIGHT = definition.BaseWeight.ToString(CultureInfo.InvariantCulture);
         private readonly string ORIGINAL_DURATION = definition.DurationSeconds.ToString(CultureInfo.InvariantCulture);
+        private readonly string ORIGINAL_EVERYDAY = definition.EverydaySeconds?.ToString(CultureInfo.InvariantCulture) ?? "";
 
         public ACTIVITY_KIND Kind { get; } = definition.Kind;
         public string Name => GetActivityName(Kind);
         public string BaseWeight { get; set; } = definition.BaseWeight.ToString(CultureInfo.InvariantCulture);
         public string DurationSeconds { get; set; } = definition.DurationSeconds.ToString(CultureInfo.InvariantCulture);
-        internal bool IsDirty => BaseWeight != ORIGINAL_WEIGHT || DurationSeconds != ORIGINAL_DURATION;
+        public string EverydaySeconds { get; set; } = definition.EverydaySeconds?.ToString(CultureInfo.InvariantCulture) ?? "";
+        internal bool IsDirty => BaseWeight != ORIGINAL_WEIGHT || DurationSeconds != ORIGINAL_DURATION || EverydaySeconds != ORIGINAL_EVERYDAY;
     }
 
     public sealed record CandidateRow(string Name, int BaseWeight, int ConditionBonus, int ContextBonus, int RepeatChange, int DurationSeconds, int Score, string Probability, string Result);

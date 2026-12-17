@@ -1,21 +1,31 @@
 using System.Buffers.Binary;
+using System.Text.RegularExpressions;
 
 namespace LittleSomeone.Core;
 
-public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulatedAtUtc, TimeZoneInfo timeZone, IReadOnlyList<ActivityDefinition> definitions)
+public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulatedAtUtc, TimeZoneInfo timeZone, IReadOnlyList<ActivityDefinition> definitions, LifeContent? content = null, int? seed = null)
 {
     private const double APPROACH_SPEED = 96;
     private const double WALK_DISTANCE = 150;
     private const double MIN_WALK_DISTANCE = 20;
     private static readonly TimeSpan ACTIVITY_PAUSE = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan OFFLINE_DETAILED_TIME = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan OFFLINE_SUMMARY_INTERVAL = TimeSpan.FromHours(1);
+    private static readonly TimeSpan OFFLINE_HORIZON = TimeSpan.FromDays(3);
     private readonly GameClock CLOCK = new(lastSimulatedAtUtc, timeZone);
     private readonly IReadOnlyList<ActivityDefinition> DEFINITIONS = definitions;
-    private readonly Random RANDOM = new();
+    private readonly Random RANDOM = seed.HasValue ? new Random(seed.Value) : new Random();
+    private readonly LifeContent CONTENT = content ?? new LifeContent();
     private DateTimeOffset _wallClockUtc = lastSimulatedAtUtc;
     private bool _summarizingOffline;
     private bool _offlineDiscoveryRecorded;
+    private DateOnly? _lastCalendarDay;
 
-    public GameState State { get; private set; } = state;
+    public GameState State { get; private set; } = state with { Life = state.Life ?? PersonalLife.Create(state.CharacterId) };
+    public PersonalLife Life => State.Life!;
+    public bool Focused { get; set; }
+    public bool EverydayTiming { get; set; }
+    public ActivityCandidate[] LastCandidates { get; private set; } = [];
     public DateTimeOffset LastSimulatedAtUtc => CLOCK.LastSimulatedAtUtc;
     public bool IsDragging { get; private set; }
     public bool IsHobbyWorking
@@ -31,13 +41,19 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         }
     }
 
-    public static GameSimulation Create(DateTimeOffset utcNow, TimeZoneInfo timeZone, WorldPoint characterPosition, FurnitureState[] furniture, IReadOnlyList<ActivityDefinition> definitions)
+    public static GameSimulation Create(DateTimeOffset utcNow, TimeZoneInfo timeZone, WorldPoint characterPosition, FurnitureState[] furniture, IReadOnlyList<ActivityDefinition> definitions, LifeContent? content = null, int? seed = null)
     {
         utcNow = utcNow.ToUniversalTime();
         Guid characterId = Guid.NewGuid();
+        if (seed.HasValue)
+        {
+            byte[] identity = new byte[16];
+            new Random(seed.Value).NextBytes(identity);
+            characterId = new Guid(identity);
+        }
         DateOnly conditionDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utcNow, timeZone).DateTime);
         GameState initialState = new(characterId, utcNow, characterPosition, furniture, conditionDate, GetDailyCondition(characterId, conditionDate), Waiting(ACTIVITY_PAUSE), null, null, ExperienceState.EMPTY, SocialState.EMPTY);
-        return new GameSimulation(initialState, utcNow, timeZone, definitions);
+        return new GameSimulation(initialState, utcNow, timeZone, definitions, content, seed);
     }
 
     public void Advance(TimeSpan elapsedTime, DateTimeOffset? wallClockUtc = null)
@@ -46,10 +62,23 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         DateTimeOffset previousUtc = LastSimulatedAtUtc;
         CLOCK.Advance(elapsedTime, wallClockUtc);
         _wallClockUtc = wallClockUtc ?? LastSimulatedAtUtc;
+        if (Life.MoodUntilUtc is { } moodEnd && moodEnd <= LastSimulatedAtUtc)
+        {
+            State = State with { Life = Life with { Mood = CHARACTER_MOOD.CALM, MoodUntilUtc = null } };
+        }
+        if (Life.Proposal is { } proposal && proposal.ExpiresAtUtc <= LastSimulatedAtUtc)
+        {
+            State = State with { Life = Life with { Proposal = null } };
+        }
         DateOnly date = CLOCK.GetLocalDate(_wallClockUtc);
         if (date > State.ConditionDate)
         {
             State = State with { ConditionDate = date, DailyCondition = GetDailyCondition(State.CharacterId, date) };
+        }
+        if (date >= State.ConditionDate && date != _lastCalendarDay)
+        {
+            UpdateCalendar(date);
+            _lastCalendarDay = date;
         }
         ExperienceState tended = HobbyExperience.Grow(State.Experience, LastSimulatedAtUtc);
         if (tended != State.Experience)
@@ -81,7 +110,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
                 CompleteActivity(activity, elapsedTime, EventTime(previousUtc, elapsedTime));
                 return;
             }
-            activity = AtDestination(movingKind, activity.RemainingActivity, activity.Destination, activity.TargetFurnitureId, activity.GestureSeed, activity.ProjectId, activity.HobbyWork);
+            activity = AtDestination(movingKind, activity.RemainingActivity, activity.Destination, activity.TargetFurnitureId, activity.GestureSeed, activity.ProjectId, activity.HobbyWork) with { Perching = activity.Perching };
         }
         if (activity.Stage == ACTIVITY_STAGE.ACTIVE && activity.Kind is { } activeKind)
         {
@@ -89,9 +118,16 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
             DateTimeOffset endUtc = EventTime(previousUtc, elapsedTime - spent);
             if (activity.ProjectId is { } projectId && spent > TimeSpan.Zero)
             {
-                (ExperienceState experience, TimeSpan worked) = HobbyExperience.Work(State.Experience, activeKind, projectId, activity.TimeInStage, activity.TimeInStage + spent, endUtc, State.Social.Player.FavoriteColor);
-                activity = activity with { HobbyWork = activity.HobbyWork + worked };
-                State = State with { Experience = experience };
+                if (PersonalLife.ToolFor(activeKind).HasValue)
+                {
+                    AdvanceExtraHobby(activeKind, projectId, spent, endUtc);
+                }
+                else
+                {
+                    (ExperienceState experience, TimeSpan worked) = HobbyExperience.Work(State.Experience, activeKind, projectId, activity.TimeInStage, activity.TimeInStage + spent, endUtc, State.Social.Player.FavoriteColor);
+                    activity = activity with { HobbyWork = activity.HobbyWork + worked };
+                    State = State with { Experience = experience };
+                }
             }
             if (spent < activity.RemainingActivity)
             {
@@ -112,39 +148,24 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
             Advance(TimeSpan.Zero, untilUtc);
             return;
         }
-        _summarizingOffline = gap > TimeSpan.FromMinutes(5);
+        _summarizingOffline = gap > OFFLINE_HORIZON;
         _offlineDiscoveryRecorded = false;
         try
         {
-            TimeSpan horizon = TimeSpan.FromDays(3);
-            if (gap > horizon)
+            int itemsAtStart = State.Experience.Items.Length;
+            if (gap > OFFLINE_HORIZON)
             {
                 // Resolve the saved activity once before sampling the most recent days.
-                DateTimeOffset recentStart = untilUtc - horizon;
+                DateTimeOffset recentStart = untilUtc - OFFLINE_HORIZON;
                 Advance(recentStart - LastSimulatedAtUtc, recentStart);
             }
+            DateTimeOffset detailedEnd = untilUtc - LastSimulatedAtUtc > OFFLINE_DETAILED_TIME ? LastSimulatedAtUtc + OFFLINE_DETAILED_TIME : untilUtc;
+            AdvanceOfflineActivities(detailedEnd, space);
+            _summarizingOffline = true;
+            _offlineDiscoveryRecorded |= State.Experience.Items.Length > itemsAtStart;
             while (LastSimulatedAtUtc < untilUtc)
             {
-                if (_summarizingOffline)
-                {
-                    TimeSpan slot = gap > TimeSpan.FromHours(6) ? TimeSpan.FromHours(2) : TimeSpan.FromMinutes(15);
-                    SummarizeSlot(untilUtc, slot, space);
-                    continue;
-                }
-                StartActivityIfReady(space);
-                ActivityState activity = State.Activity;
-                TimeSpan step = activity.Stage switch
-                {
-                    ACTIVITY_STAGE.MOVING => activity.TravelDuration - activity.TimeInStage,
-                    ACTIVITY_STAGE.ACTIVE => activity.RemainingActivity,
-                    _ => ACTIVITY_PAUSE - activity.TimeInStage
-                };
-                TimeSpan remaining = untilUtc - LastSimulatedAtUtc;
-                if (step <= TimeSpan.Zero || step > remaining)
-                {
-                    step = remaining;
-                }
-                Advance(step, LastSimulatedAtUtc + step);
+                SummarizeSlot(untilUtc, space);
             }
         }
         finally
@@ -153,10 +174,31 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         }
     }
 
-    private void SummarizeSlot(DateTimeOffset untilUtc, TimeSpan slot, LifeSpace space)
+    private void AdvanceOfflineActivities(DateTimeOffset untilUtc, LifeSpace space)
+    {
+        while (LastSimulatedAtUtc < untilUtc)
+        {
+            StartActivityIfReady(space);
+            ActivityState activity = State.Activity;
+            TimeSpan step = activity.Stage switch
+            {
+                ACTIVITY_STAGE.MOVING => activity.TravelDuration - activity.TimeInStage,
+                ACTIVITY_STAGE.ACTIVE => activity.RemainingActivity,
+                _ => ACTIVITY_PAUSE - activity.TimeInStage
+            };
+            TimeSpan remaining = untilUtc - LastSimulatedAtUtc;
+            if (step <= TimeSpan.Zero || step > remaining)
+            {
+                step = remaining;
+            }
+            Advance(step, LastSimulatedAtUtc + step);
+        }
+    }
+
+    private void SummarizeSlot(DateTimeOffset untilUtc, LifeSpace space)
     {
         TimeSpan remaining = untilUtc - LastSimulatedAtUtc;
-        DateTimeOffset end = slot < remaining ? LastSimulatedAtUtc + slot : untilUtc;
+        DateTimeOffset end = OFFLINE_SUMMARY_INTERVAL < remaining ? LastSimulatedAtUtc + OFFLINE_SUMMARY_INTERVAL : untilUtc;
         if (State.Activity.Stage == ACTIVITY_STAGE.WAITING && State.Activity.TimeInStage < ACTIVITY_PAUSE)
         {
             TimeSpan pause = ACTIVITY_PAUSE - State.Activity.TimeInStage;
@@ -187,18 +229,31 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         bool flowerGoal = experience.FirstFlowerGoalId is { } flower && !experience.Drawings.Any(project => project.FlowerId == flower && project.CompletedAtUtc.HasValue);
         int drawingInterest = HobbyExperience.GetPreferenceBonus(experience.Drawing, State.ConditionDate);
         int gardenInterest = HobbyExperience.GetPreferenceBonus(experience.Gardening, State.ConditionDate);
-        BehaviorContext context = new(State.DailyCondition, State.LastCompletedActivity, cushion is not null, walkTargets.Count > 0, bed is not null, ball is not null, CLOCK.IsNight(_wallClockUtc), canDraw, canGarden, drawingInterest, gardenInterest, flowerGoal);
-        ActivityCandidate? selection = BehaviorSelector.Select(BehaviorSelector.Evaluate(DEFINITIONS, context), RANDOM);
+        BehaviorContext context = new(State.DailyCondition, State.LastCompletedActivity, cushion is not null, walkTargets.Count > 0, bed is not null, ball is not null, CLOCK.IsNight(_wallClockUtc), canDraw, canGarden, drawingInterest, gardenInterest, flowerGoal, experience.Items.Select(item => item.Kind).ToHashSet(), Life, Focused, GetFact, EverydayTiming);
+        LastCandidates = BehaviorSelector.Evaluate(DEFINITIONS, context, CONTENT);
+        ActivityCandidate? selection = BehaviorSelector.Select(LastCandidates, RANDOM);
         if (selection is null)
         {
             State = State with { Activity = Waiting(TimeSpan.Zero) };
             return;
         }
         TimeSpan duration = TimeSpan.FromSeconds(selection.DurationSeconds);
+        if (Life.Proposal?.Activity == selection.Definition.Kind)
+        {
+            State = State with { Life = Life with { Proposal = null } };
+        }
         switch (selection.Definition.Kind)
         {
             case ACTIVITY_KIND.REST:
-                StartAt(ACTIVITY_KIND.REST, duration, cushion);
+                if (space.Perch is { } perch && (cushion is null || RANDOM.Next(4) == 0) && space.FindWaypoints(State.CharacterPosition, perch, usingBed: false) is { } perchRoute && perch.DistanceTo(State.CharacterPosition) > 1)
+                {
+                    TimeSpan approach = TimeSpan.FromSeconds(LifeSpace.RouteDistance(State.CharacterPosition, perch, perchRoute) / APPROACH_SPEED);
+                    State = State with { Activity = Moving(ACTIVITY_KIND.REST, duration, perch, approach, null, perchRoute) with { Perching = true, GestureSeed = RANDOM.Next(1, int.MaxValue) } };
+                }
+                else
+                {
+                    StartAt(ACTIVITY_KIND.REST, duration, cushion);
+                }
                 break;
             case ACTIVITY_KIND.WALK:
                 (WorldPoint target, WorldPoint[] path) = walkTargets[RANDOM.Next(walkTargets.Count)];
@@ -208,7 +263,8 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
                 StartAt(ACTIVITY_KIND.PLAY, duration, ball);
                 break;
             case ACTIVITY_KIND.SLEEP:
-                StartAt(ACTIVITY_KIND.SLEEP, duration, bed ?? cushion);
+                FurnitureSpot? preferredSleepSpot = Life.SleepHabit is { Days: >= 2 } habit && cushion?.Item.Id == habit.FurnitureId ? cushion : bed ?? cushion;
+                StartAt(ACTIVITY_KIND.SLEEP, duration, preferredSleepSpot);
                 break;
             case ACTIVITY_KIND.DRAW:
                 (ExperienceState drawing, Guid drawingId) = HobbyExperience.PrepareDrawing(experience);
@@ -220,16 +276,42 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
                 State = State with { Experience = gardening };
                 StartAt(ACTIVITY_KIND.GARDEN, duration, planter, projectId: plantId);
                 break;
+            case ACTIVITY_KIND.READ:
+            case ACTIVITY_KIND.MUSIC:
+            case ACTIVITY_KIND.GAME:
+            case ACTIVITY_KIND.CRAFT:
+                ACTIVITY_KIND kind = selection.Definition.Kind;
+                OwnedMaterial material = experience.Items.First(item => item.Kind == PersonalLife.ToolFor(kind));
+                StartAt(kind, duration, kind == ACTIVITY_KIND.CRAFT ? FindFurnitureSpot(FURNITURE_KIND.DRAWING_DESK, space) : cushion, projectId: material.Id);
+                break;
         }
     }
 
     public ACTIVITY_GESTURE GetGesture()
     {
-        if (IsDragging || State.Activity is not { Stage: ACTIVITY_STAGE.ACTIVE, Kind: ACTIVITY_KIND.REST } rest)
+        if (IsDragging || State.Activity is not { Stage: ACTIVITY_STAGE.ACTIVE, Kind: { } kind } rest)
         {
             return ACTIVITY_GESTURE.NONE;
         }
         double seconds = rest.TimeInStage.TotalSeconds;
+        GestureDefinition[] gestures = CONTENT.Gestures.Where(item => item.Activity == kind && (item.When?.Matches(GetFact) ?? true)).ToArray();
+        if (gestures.Length > 0)
+        {
+            int slotSeconds = Math.Max(12, gestures.Max(item => item.Seconds) + 2);
+            int roll = (int)(unchecked((uint)rest.GestureSeed + (uint)(seconds / slotSeconds) * 2654435761u) % (uint)gestures.Sum(item => item.Weight));
+            foreach (GestureDefinition gesture in gestures)
+            {
+                roll -= gesture.Weight;
+                if (roll < 0)
+                {
+                    return seconds % slotSeconds < gesture.Seconds ? gesture.Gesture : ACTIVITY_GESTURE.NONE;
+                }
+            }
+        }
+        if (kind != ACTIVITY_KIND.REST)
+        {
+            return ACTIVITY_GESTURE.NONE;
+        }
         double phase = seconds % 9;
         if (phase < 3.5 || phase >= 7)
         {
@@ -249,7 +331,13 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
     {
         IsDragging = false;
         ActivityState activity = State.Activity;
-        State = State with { CharacterPosition = position };
+        State = State with { CharacterPosition = space.FindAllowedPoint(position) ?? State.CharacterPosition };
+        position = State.CharacterPosition;
+        if (activity.Perching)
+        {
+            ContinueAt(ACTIVITY_KIND.REST, activity, FindFurnitureSpot(FURNITURE_KIND.CUSHION, space));
+            return;
+        }
         if (activity.Kind is { } kind && kind != ACTIVITY_KIND.WALK)
         {
             if (activity.TargetFurnitureId is null && activity.Stage == ACTIVITY_STAGE.ACTIVE)
@@ -267,6 +355,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
 
     public void SetPlacement(WorldPoint characterPosition, FurnitureState[] furniture, LifeSpace space)
     {
+        characterPosition = space.FindAllowedPoint(characterPosition) ?? State.CharacterPosition;
         bool characterMoved = characterPosition != State.CharacterPosition;
         State = State with { CharacterPosition = characterPosition, Furniture = furniture };
         if (IsDragging || State.Activity.Kind is not { } kind)
@@ -275,9 +364,17 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         }
 
         ActivityState activity = State.Activity;
+        if (activity.Perching)
+        {
+            if (space.Perch != activity.Destination || characterMoved)
+            {
+                ContinueAt(ACTIVITY_KIND.REST, activity, FindFurnitureSpot(FURNITURE_KIND.CUSHION, space));
+            }
+            return;
+        }
         if (kind == ACTIVITY_KIND.WALK)
         {
-            WorldPoint destination = space.Area.Clamp(activity.Destination);
+            WorldPoint destination = space.FindAllowedPoint(activity.Destination) ?? characterPosition;
             WorldPoint[]? path = space.FindWaypoints(characterPosition, destination, usingBed: false);
             ActivityState adjusted = path is null || destination == characterPosition ? Waiting(ACTIVITY_PAUSE) : Moving(kind, activity.RemainingActivity, destination, activity.RemainingActivity, null, path);
             State = State with { Activity = adjusted };
@@ -300,7 +397,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
 
     public void Give(MATERIAL_KIND kind)
     {
-        State = State with { Experience = HobbyExperience.Give(State.Experience, kind, LastSimulatedAtUtc) };
+        State = State with { Experience = HobbyExperience.Give(State.Experience, kind, LastSimulatedAtUtc), Life = Life with { Mood = CHARACTER_MOOD.PLEASED, MoodUntilUtc = LastSimulatedAtUtc.AddMinutes(2) } };
     }
 
     public MemoryRecall? Recall()
@@ -339,9 +436,97 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
 
     public DialogueLine? Talk()
     {
+        if (CONTENT.Interactions.Any(interaction => interaction.Trigger == "talk"))
+        {
+            return Interact("talk");
+        }
         (SocialState social, DialogueLine? line) = SocialInteraction.Talk(State, GetCurrentItemId(), LastSimulatedAtUtc);
         State = State with { Social = social };
         return line;
+    }
+
+    public DialogueLine? Interact(string trigger, bool autonomous = false)
+    {
+        if (autonomous && Focused)
+        {
+            return null;
+        }
+        InteractionDefinition? interaction = CONTENT.Interactions.FirstOrDefault(item => item.Trigger == trigger && item.Autonomous == autonomous && (item.When?.Matches(GetFact) ?? true));
+        if (interaction is null)
+        {
+            return null;
+        }
+        DialogueDefinition[] lines = CONTENT.GetDialogueCandidates(interaction.DialogueGroup, GetFact)
+            .Where(line => !State.Social.ShownLines.Any(use => use.LineId == line.Id && LastSimulatedAtUtc - use.ShownAtUtc < TimeSpan.FromSeconds(line.RepeatSeconds))).ToArray();
+        if (lines.Length == 0)
+        {
+            return null;
+        }
+        if (autonomous && RANDOM.Next(100) >= (Life.Temperament.Sociability * 2 + Life.Learned.Sociability * 3) / 5)
+        {
+            return null;
+        }
+        int roll = RANDOM.Next(lines.Sum(line => line.Weight));
+        foreach (DialogueDefinition line in lines)
+        {
+            roll -= line.Weight;
+            if (roll >= 0)
+            {
+                continue;
+            }
+            DialogueUse[] shown = [.. State.Social.ShownLines.Where(use => use.LineId != line.Id), new DialogueUse(line.Id, LastSimulatedAtUtc)];
+            State = State with { Social = State.Social with { ShownLines = shown } };
+            string address = State.Social.Player.PlayerAddress is { } player ? player + ", " : "";
+            string text = Regex.Replace(line.Text, @"\{(?:player|character)\}", match => match.Value == "{player}" ? address : State.Social.Player.CharacterName ?? "아이");
+            return new DialogueLine(line.Id, text, line.AsksForColor);
+        }
+        return null;
+    }
+
+    public bool GetFact(LIFE_FACT fact) => fact switch
+    {
+        LIFE_FACT.FIRST_GIFT_IN_USE => GetCurrentItemId() is { } current && State.Experience.Memories.Any(memory => memory.Kind == MEMORY_KIND.FIRST_GIFT && memory.ItemId == current),
+        LIFE_FACT.FIRST_CRAYON_IN_USE => State.Activity.Kind == ACTIVITY_KIND.DRAW && GetFact(LIFE_FACT.FIRST_GIFT_IN_USE),
+        LIFE_FACT.COLOR_UNKNOWN => State.Social.Player.FavoriteColor is null,
+        LIFE_FACT.FLOWER_OFFERED => GetFlowerDrawing() is { OfferedAtUtc: not null, DeferredAtUtc: null, ReceivedAtUtc: null },
+        LIFE_FACT.GARDENING => State.Activity is { Stage: ACTIVITY_STAGE.ACTIVE, Kind: ACTIVITY_KIND.GARDEN },
+        LIFE_FACT.FOCUSED => Focused,
+        LIFE_FACT.NIGHT => CLOCK.IsNight(_wallClockUtc),
+        LIFE_FACT.HAS_CUSHION => State.Furniture.Any(item => item.Kind == FURNITURE_KIND.CUSHION && item.IsPlaced),
+        LIFE_FACT.SPRING => State.ConditionDate.Month is >= 3 and <= 5,
+        LIFE_FACT.SUMMER => State.ConditionDate.Month is >= 6 and <= 8,
+        LIFE_FACT.AUTUMN => State.ConditionDate.Month is >= 9 and <= 11,
+        LIFE_FACT.WINTER => State.ConditionDate.Month is 12 or 1 or 2,
+        LIFE_FACT.COMMEMORATION => Life.Moments.Any(moment => moment.Day == State.ConditionDate && moment.Kind is not ("hobby" or "meeting")),
+        _ => false
+    };
+
+    public void Meet(string? name, string? playerAddress, PREFERRED_COLOR color, bool roundEyes)
+    {
+        SetNames(name, playerAddress);
+        PersonalLife life = Life with { MetAtUtc = Life.MetAtUtc ?? LastSimulatedAtUtc, BodyColor = color, RoundEyes = roundEyes };
+        State = State with { Life = life.Note(new LifeMoment("meeting", CLOCK.GetLocalDate(life.MetAtUtc!.Value))) };
+    }
+
+    public void SetBirthday(DateOnly? birthday)
+    {
+        PersonalLife life = Life;
+        if (life.PlayerBirthday != birthday)
+        {
+            State = State with { Life = life with { PlayerBirthday = birthday, Moments = life.Moments.Where(moment => moment.Kind != "birthday").ToArray() } };
+            UpdateCalendar(State.ConditionDate);
+        }
+    }
+
+    public bool Propose(ACTIVITY_KIND kind)
+    {
+        MATERIAL_KIND? tool = PersonalLife.ToolFor(kind) ?? (kind == ACTIVITY_KIND.DRAW ? MATERIAL_KIND.CRAYON : kind == ACTIVITY_KIND.GARDEN ? MATERIAL_KIND.SEED : null);
+        if (tool is null || !State.Experience.Items.Any(item => item.Kind == tool))
+        {
+            return false;
+        }
+        State = State with { Life = Life with { Proposal = new HobbyProposal(kind, LastSimulatedAtUtc.AddMinutes(10)) } };
+        return true;
     }
 
     public void SetNames(string? characterName, string? playerAddress)
@@ -361,12 +546,80 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
 
     public DiaryEntry[] GetDiary()
     {
-        return SocialInteraction.GetDiary(State.Experience, CLOCK.GetLocalDate);
+        IEnumerable<DiaryEntry> milestones = Life.Moments.Where(moment => moment.Kind != "meeting").Select(moment => new DiaryEntry(moment.Day, PersonalLife.MomentName(moment)));
+        return SocialInteraction.GetDiary(State.Experience, CLOCK.GetLocalDate).Concat(milestones).GroupBy(entry => entry.Day)
+            .OrderByDescending(group => group.Key).Select(group => new DiaryEntry(group.Key, string.Join(" ", group.Select(entry => entry.Text)))).ToArray();
     }
 
     public void Pet()
     {
-        State = State with { LastPettedAtUtc = LastSimulatedAtUtc };
+        Personality learned = Life.Learned;
+        if (State.LastPettedAtUtc is not { } previous || CLOCK.GetLocalDate(previous) < State.ConditionDate)
+        {
+            learned = learned with { Sociability = Math.Min(100, learned.Sociability + 1) };
+        }
+        State = State with { LastPettedAtUtc = LastSimulatedAtUtc, Life = Life with { Learned = learned, Mood = CHARACTER_MOOD.PLEASED, MoodUntilUtc = LastSimulatedAtUtc.AddMinutes(1) } };
+    }
+
+    private void AdvanceExtraHobby(ACTIVITY_KIND kind, Guid itemId, TimeSpan spent, DateTimeOffset endUtc)
+    {
+        HobbyResult result = Life.Hobbies.FirstOrDefault(entry => entry.ItemId == itemId) ?? new HobbyResult(itemId, kind, TimeSpan.Zero, 0, null);
+        long total = (result.Work + spent).Ticks;
+        long required = PersonalLife.WorkRequired(kind).Ticks;
+        long count = total / required;
+        HobbyResult updated = result with
+        {
+            Work = TimeSpan.FromTicks(total % required),
+            CompletedCount = (int)Math.Min(int.MaxValue, result.CompletedCount + count),
+            LastCompletedAtUtc = count > 0 ? endUtc : result.LastCompletedAtUtc
+        };
+        ExperienceState experience = State.Experience;
+        OwnedMaterial item = experience.Items.First(entry => entry.Id == itemId);
+        if (experience.LastUsedItemId != itemId)
+        {
+            experience = experience with { LastUsedItemId = itemId };
+        }
+        if (item.FirstUsedAtUtc is null || count > 0)
+        {
+            OwnedMaterial assigned = item with { FirstUsedAtUtc = item.FirstUsedAtUtc ?? endUtc, MeaningfulUses = (int)Math.Min(int.MaxValue, item.MeaningfulUses + count) };
+            experience = experience with { Items = experience.Items.Select(entry => entry.Id == itemId ? assigned : entry).ToArray() };
+        }
+        PersonalLife life = Life with { Hobbies = [.. Life.Hobbies.Where(entry => entry.ItemId != itemId), updated] };
+        if (count > 0)
+        {
+            life = life.Note(new LifeMoment("hobby", CLOCK.GetLocalDate(endUtc), itemId, kind));
+        }
+        State = State with { Experience = experience, Life = life };
+    }
+
+    private void UpdateCalendar(DateOnly date)
+    {
+        PersonalLife life = Life;
+        DateOnly born = CLOCK.GetLocalDate(State.BornAtUtc);
+        if (date.DayNumber - born.DayNumber >= 100)
+        {
+            life = life.Note(new LifeMoment("hundred-days", born.AddDays(100)));
+        }
+        if (date.Year > born.Year && date.Month == born.Month && date.Day == born.Day)
+        {
+            life = life.Note(new LifeMoment("anniversary", date));
+        }
+        if (life.PlayerBirthday is { } birthday && date.Month == birthday.Month && date.Day == birthday.Day)
+        {
+            life = life.Note(new LifeMoment("birthday", date));
+        }
+        if (date.Month == 1 && date.Day == 1)
+        {
+            life = life.Note(new LifeMoment("new-year", date));
+        }
+        if (date.Month == 12 && date.Day == 25)
+        {
+            life = life.Note(new LifeMoment("winter-holiday", date));
+        }
+        if (!ReferenceEquals(life, Life))
+        {
+            State = State with { Life = life };
+        }
     }
 
     private Guid? GetCurrentItemId()
@@ -375,7 +628,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         {
             return null;
         }
-        Guid? itemId = HobbyExperience.GetItemId(State.Experience, kind, project);
+        Guid? itemId = PersonalLife.ToolFor(kind).HasValue ? project : HobbyExperience.GetItemId(State.Experience, kind, project);
         return State.Experience.Items.Any(item => item.Id == itemId && item.FirstUsedAtUtc.HasValue) ? itemId : null;
     }
 
@@ -396,6 +649,8 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
             ACTIVITY_KIND.SLEEP => FindFurnitureSpot(FURNITURE_KIND.BED, space) ?? FindFurnitureSpot(FURNITURE_KIND.CUSHION, space),
             ACTIVITY_KIND.DRAW => FindFurnitureSpot(FURNITURE_KIND.DRAWING_DESK, space),
             ACTIVITY_KIND.GARDEN => FindFurnitureSpot(FURNITURE_KIND.PLANTER, space),
+            ACTIVITY_KIND.READ or ACTIVITY_KIND.MUSIC or ACTIVITY_KIND.GAME => FindFurnitureSpot(FURNITURE_KIND.CUSHION, space),
+            ACTIVITY_KIND.CRAFT => FindFurnitureSpot(FURNITURE_KIND.DRAWING_DESK, space),
             _ => null
         };
     }
@@ -403,12 +658,17 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
     private FurnitureSpot? FindFurnitureSpot(FURNITURE_KIND kind, LifeSpace space)
     {
         FurnitureState item = State.Furniture.First(furniture => furniture.Kind == kind);
-        if (!item.IsPlaced || !space.Area.Contains(item.Position))
+        if (!item.IsPlaced || !space.Allows(item.Position))
         {
             return null;
         }
         WorldPoint position = item.Position;
-        if (kind is FURNITURE_KIND.BALL or FURNITURE_KIND.PLANTER)
+        FurnitureLayout? layout = CONTENT.Furniture.FirstOrDefault(entry => entry.Kind == kind);
+        if (layout is not null)
+        {
+            position = space.Area.Clamp(new WorldPoint(item.Position.X + layout.OffsetX, item.Position.Y + layout.OffsetY));
+        }
+        else if (kind is FURNITURE_KIND.BALL or FURNITURE_KIND.PLANTER)
         {
             position = space.Area.Clamp(new WorldPoint(item.Position.X - 30, item.Position.Y));
         }
@@ -428,7 +688,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         List<(WorldPoint Target, WorldPoint[] Path)> targets = [];
         foreach (WorldPoint offset in offsets)
         {
-            WorldPoint candidate = space.Area.Clamp(new WorldPoint(origin.X + offset.X, origin.Y + offset.Y));
+            WorldPoint candidate = space.FindAllowedPoint(new WorldPoint(origin.X + offset.X, origin.Y + offset.Y)) ?? origin;
             double distance = origin.DistanceTo(candidate);
             if (distance < MIN_WALK_DISTANCE || space.FindWaypoints(origin, candidate, usingBed: false) is not { } path)
             {
@@ -459,7 +719,7 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
         WorldPoint[] waypoints = spot?.Waypoints ?? [];
         TimeSpan travelTime = TimeSpan.FromSeconds(LifeSpace.RouteDistance(State.CharacterPosition, destination, waypoints) / APPROACH_SPEED);
         Guid? targetId = spot?.Item.Id;
-        if (kind == ACTIVITY_KIND.REST && gestureSeed == 0)
+        if (gestureSeed == 0 && (kind == ACTIVITY_KIND.REST || CONTENT.Gestures.Any(item => item.Activity == kind)))
         {
             gestureSeed = RANDOM.Next(1, int.MaxValue);
         }
@@ -474,18 +734,37 @@ public sealed class GameSimulation(GameState state, DateTimeOffset lastSimulated
     private void CompleteActivity(ActivityState activity, TimeSpan elapsedTime, DateTimeOffset utcNow)
     {
         ExperienceState experience = State.Experience;
-        if (activity.Kind is { } kind && activity.ProjectId is { } project)
+        if (activity.Kind is (ACTIVITY_KIND.DRAW or ACTIVITY_KIND.GARDEN) && activity.ProjectId is { } project)
         {
-            experience = HobbyExperience.FinishPractice(experience, kind, project, activity.HobbyWork, CLOCK.GetLocalDate(utcNow));
+            experience = HobbyExperience.FinishPractice(experience, activity.Kind.Value, project, activity.HobbyWork, CLOCK.GetLocalDate(utcNow));
         }
         else if (activity.Kind is ACTIVITY_KIND.WALK or ACTIVITY_KIND.PLAY)
         {
             MATERIAL_KIND first = State.CharacterId.ToByteArray()[0] % 2 == 0 ? MATERIAL_KIND.CRAYON : MATERIAL_KIND.SEED;
             int count = experience.Items.Length;
             experience = HobbyExperience.Explore(experience, first, !_summarizingOffline || !_offlineDiscoveryRecorded, utcNow);
+            if (experience.Items.Length == count && (!_summarizingOffline || !_offlineDiscoveryRecorded) &&
+                experience.Items.Where(item => item.Origin == ITEM_ORIGIN.DISCOVERED).All(item => utcNow - item.AcquiredAtUtc >= TimeSpan.FromMinutes(3)))
+            {
+                MATERIAL_KIND[] discovery = [MATERIAL_KIND.BOOK, MATERIAL_KIND.MUSIC_BOX, MATERIAL_KIND.HANDHELD, MATERIAL_KIND.PAPER];
+                MATERIAL_KIND? next = discovery.Select(item => (MATERIAL_KIND?)item).FirstOrDefault(item => !experience.Items.Any(owned => owned.Kind == item));
+                if (next is { } material)
+                {
+                    experience = HobbyExperience.Discover(experience, material, utcNow);
+                }
+            }
             _offlineDiscoveryRecorded |= _summarizingOffline && experience.Items.Length > count;
         }
-        State = State with { Activity = Waiting(elapsedTime), LastCompletedActivity = activity.Kind, Experience = experience };
+        PersonalLife life = activity.Kind is { } kind ? Life.RecordActivity(kind, activity.TargetFurnitureId, CLOCK.GetLocalDate(utcNow)) : Life;
+        if (experience.Items.Length > State.Experience.Items.Length && life.Mood == CHARACTER_MOOD.CALM)
+        {
+            life = life with { Mood = CHARACTER_MOOD.CURIOUS, MoodUntilUtc = utcNow.AddMinutes(2) };
+        }
+        else if (activity.Kind == ACTIVITY_KIND.REST && State.DailyCondition == DAILY_CONDITION.DROWSY && life.Mood == CHARACTER_MOOD.CALM)
+        {
+            life = life with { Mood = CHARACTER_MOOD.DROWSY, MoodUntilUtc = utcNow.AddMinutes(3) };
+        }
+        State = State with { Activity = Waiting(elapsedTime), LastCompletedActivity = activity.Kind, Experience = experience, Life = life };
     }
 
     private DateTimeOffset EventTime(DateTimeOffset start, TimeSpan timeAfterEvent)

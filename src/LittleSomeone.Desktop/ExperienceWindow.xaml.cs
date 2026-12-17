@@ -11,6 +11,8 @@ public partial class ExperienceWindow : Window
     private PlayerMemory? _player;
     private ACTIVITY_KIND? _currentActivity;
     private DrawingProject? _offeredDrawing;
+    private PersonalLife? _life;
+    private DateOnly _calendarDay;
 
     internal event Action<MATERIAL_KIND>? GiftRequested;
     internal event EventHandler? RecallRequested;
@@ -19,10 +21,17 @@ public partial class ExperienceWindow : Window
     internal event EventHandler? TalkRequested;
     internal event Action<string, string>? NamesSubmitted;
     internal event Action<PREFERRED_COLOR?>? ColorSubmitted;
+    internal event Action<ACTIVITY_KIND>? ProposalRequested;
+    internal event Action<DateOnly?>? BirthdaySubmitted;
 
     public ExperienceWindow()
     {
         InitializeComponent();
+        _giftDrop.ItemsSource = Enum.GetValues<MATERIAL_KIND>().Select(kind => new Choice<MATERIAL_KIND>(kind, PersonalLife.ItemName(kind))).ToArray();
+        _giftDrop.SelectedIndex = 0;
+        _proposalDrop.ItemsSource = new[] { ACTIVITY_KIND.DRAW, ACTIVITY_KIND.GARDEN, ACTIVITY_KIND.READ, ACTIVITY_KIND.MUSIC, ACTIVITY_KIND.GAME, ACTIVITY_KIND.CRAFT }
+            .Select(kind => new Choice<ACTIVITY_KIND>(kind, PersonalLife.ActivityName(kind))).ToArray();
+        _proposalDrop.SelectedIndex = 0;
         DrawPreview();
     }
 
@@ -30,17 +39,22 @@ public partial class ExperienceWindow : Window
     {
         ExperienceState experience = state.Experience;
         PlayerMemory player = state.Social.Player;
-        if (ReferenceEquals(_snapshot, experience) && _currentActivity == state.Activity.Kind && _player == player)
+        PersonalLife? life = state.Life;
+        if (ReferenceEquals(_snapshot, experience) && _currentActivity == state.Activity.Kind && _player == player && ReferenceEquals(_life, life) && _calendarDay == state.ConditionDate)
         {
             return;
         }
         ExperienceState? previous = _snapshot;
+        PersonalLife? previousLife = _life;
         _snapshot = experience;
+        _life = life;
+        _calendarDay = state.ConditionDate;
         _currentActivity = state.Activity.Kind;
         string now = state.Activity.Kind switch
         {
             ACTIVITY_KIND.DRAW => "그림을 준비하거나 그리고 있습니다.",
             ACTIVITY_KIND.GARDEN => "화분을 살피고 있습니다.",
+            { } kind when PersonalLife.ToolFor(kind).HasValue => PersonalLife.ActivityName(kind) + " 중입니다.",
             _ => string.Empty
         };
         _practiceTxt.Text = $"그림 {DescribePractice(experience.Drawing)} · 원예 {DescribePractice(experience.Gardening)}\n{now}".TrimEnd();
@@ -68,9 +82,23 @@ public partial class ExperienceWindow : Window
         {
             _memoriesList.ItemsSource = experience.Memories.Reverse().Select(memory => $"{memory.OccurredAtUtc.ToLocalTime():MM-dd HH:mm}   {DescribeMemory(memory.Kind)} · {NameOf(experience, memory.ItemId)}").ToArray();
         }
-        if (!ReferenceEquals(previous?.Memories, experience.Memories))
+        if (!ReferenceEquals(previous?.Memories, experience.Memories) || !ReferenceEquals(previousLife?.Moments, life?.Moments))
         {
             _diaryList.ItemsSource = getDiary();
+        }
+        if (!ReferenceEquals(previousLife?.Hobbies, life?.Hobbies))
+        {
+            _hobbiesList.ItemsSource = life?.Hobbies.Select(result => $"{PersonalLife.ActivityName(result.Activity)} · {NameOf(experience, result.ItemId)} · {result.Work / PersonalLife.WorkRequired(result.Activity):P0} · 완성 {result.CompletedCount}회").ToArray();
+        }
+        if (previousLife?.PlayerBirthday != life?.PlayerBirthday)
+        {
+            _birthdayInput.SelectedDate = life?.PlayerBirthday?.ToDateTime(TimeOnly.MinValue);
+        }
+        int days = Math.Max(0, state.ConditionDate.DayNumber - DateOnly.FromDateTime(state.BornAtUtc.LocalDateTime).DayNumber);
+        _togetherTxt.Text = $"{PersonalLife.Season(state.ConditionDate)} · 함께한 지 {days}일 · {state.BornAtUtc.ToLocalTime():yyyy-MM-dd} 시작";
+        if (!ReferenceEquals(previousLife?.Moments, life?.Moments))
+        {
+            _momentsList.ItemsSource = life?.Moments.Reverse().Select(moment => $"{moment.Day:yyyy-MM-dd} · {PersonalLife.MomentName(moment)}").ToArray();
         }
     }
 
@@ -106,6 +134,36 @@ public partial class ExperienceWindow : Window
     private void OnSeedGiftActioned(object sender, RoutedEventArgs eventArgs)
     {
         GiftRequested?.Invoke(MATERIAL_KIND.SEED);
+    }
+
+    private void OnGiftSelectionActioned(object sender, RoutedEventArgs eventArgs)
+    {
+        if (_giftDrop.SelectedItem is Choice<MATERIAL_KIND> choice)
+        {
+            GiftRequested?.Invoke(choice.Value);
+        }
+    }
+
+    private void OnProposalActioned(object sender, RoutedEventArgs eventArgs)
+    {
+        if (_proposalDrop.SelectedItem is Choice<ACTIVITY_KIND> choice)
+        {
+            ProposalRequested?.Invoke(choice.Value);
+        }
+    }
+
+    private void OnBirthdayActioned(object sender, RoutedEventArgs eventArgs)
+    {
+        if (_birthdayInput.SelectedDate is { } date)
+        {
+            BirthdaySubmitted?.Invoke(DateOnly.FromDateTime(new DateTime(2000, date.Month, date.Day)));
+        }
+    }
+
+    private void OnClearBirthdayActioned(object sender, RoutedEventArgs eventArgs)
+    {
+        _birthdayInput.SelectedDate = null;
+        BirthdaySubmitted?.Invoke(null);
     }
 
     private void OnRecallActioned(object sender, RoutedEventArgs eventArgs)
@@ -265,7 +323,7 @@ public partial class ExperienceWindow : Window
                 break;
             }
         }
-        return $"{(kind == MATERIAL_KIND.CRAYON ? "크레파스" : "씨앗")} {ordinal}";
+        return $"{PersonalLife.ItemName(kind)} {ordinal}";
     }
 
     private static string OriginOf(OwnedMaterial item) => item.Origin == ITEM_ORIGIN.GIFT ? "선물" : "스스로 발견";
@@ -311,4 +369,5 @@ public partial class ExperienceWindow : Window
     }
 
     public sealed record DrawingRow(DrawingProject Project, string Label);
+    private sealed record Choice<T>(T Value, string Label);
 }

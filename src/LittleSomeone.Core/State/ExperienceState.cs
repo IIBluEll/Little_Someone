@@ -3,7 +3,11 @@ namespace LittleSomeone.Core;
 public enum MATERIAL_KIND
 {
     CRAYON,
-    SEED
+    SEED,
+    BOOK,
+    MUSIC_BOX,
+    HANDHELD,
+    PAPER
 }
 
 public enum ITEM_ORIGIN

@@ -13,5 +13,9 @@
     <Using Remove="System.Drawing" />
     <ProjectReference Include="..\LittleSomeone.Core\LittleSomeone.Core.csproj" />
     <None Include="..\..\Content\Activities.json" Link="Content\Activities.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\Content\Life.json" Link="Content\Life.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Condition="!Exists('..\..\Content\Life.release.json')" />
+    <None Include="..\..\Content\Life.json" Link="Content\Life.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="Never" Condition="Exists('..\..\Content\Life.release.json')" />
+    <None Include="..\..\Content\Life.release.json" TargetPath="Content\Life.json" CopyToPublishDirectory="PreserveNewest" Condition="Exists('..\..\Content\Life.release.json')" />
+    <None Include="..\..\Content\Assets\**\*" Link="Content\Assets\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

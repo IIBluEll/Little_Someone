@@ -18,6 +18,7 @@ public class OverlayWindow : Window
     private DrawingPoint _pressPosition;
     private DrawingPoint _windowOrigin;
     private bool _isDragging;
+    private bool _clickThrough;
 
     internal event EventHandler? DragStarted;
     internal event EventHandler? DragFinished;
@@ -52,6 +53,11 @@ public class OverlayWindow : Window
 
     protected void SetClickThrough(bool isClickThrough)
     {
+        if (_clickThrough == isClickThrough)
+        {
+            return;
+        }
+        _clickThrough = isClickThrough;
         CancelPointerInteraction();
         DesktopNative.SetClickThrough(_windowHandle, isClickThrough);
     }
@@ -100,9 +106,15 @@ public class OverlayWindow : Window
 
     internal WorldBounds GetAnchorBounds(WorldPoint position)
     {
+        DrawingPoint point = new((int)Math.Round(position.X), (int)Math.Round(position.Y));
+        return GetAnchorBounds(Forms.Screen.FromPoint(point));
+    }
+
+    internal WorldBounds GetAnchorBounds(Forms.Screen screen)
+    {
         DesktopNative.WindowRect bounds = GetWindowBounds();
         DrawingPoint offset = GetAnchorOffset(bounds);
-        Rectangle area = Forms.Screen.FromPoint(new DrawingPoint((int)Math.Round(position.X), (int)Math.Round(position.Y))).WorkingArea;
+        Rectangle area = screen.WorkingArea;
         int minX = area.Left + offset.X;
         int minY = area.Top + offset.Y;
         int maxX = Math.Max(minX, area.Right - (bounds.Right - bounds.Left) + offset.X);

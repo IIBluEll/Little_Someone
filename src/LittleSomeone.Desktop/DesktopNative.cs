@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace LittleSomeone.Desktop;
 
@@ -20,6 +21,7 @@ internal static class DesktopNative
     private const int VK_LBUTTON = 0x01;
     private const int VK_RBUTTON = 0x02;
     private const int SM_SWAPBUTTON = 23;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct WindowRect
@@ -58,6 +60,44 @@ internal static class DesktopNative
         int button = GetSystemMetrics(SM_SWAPBUTTON) != 0 ? VK_RBUTTON : VK_LBUTTON;
         return (GetAsyncKeyState(button) & 0x8000) != 0;
     }
+
+    internal static (WindowRect? Area, bool Fullscreen) GetForegroundPlacement()
+    {
+        nint handle = GetForegroundWindow();
+        if (handle == 0 || handle == GetDesktopWindow() || handle == GetShellWindow() || IsIconic(handle) ||
+            GetWindowThreadProcessId(handle, out uint process) == 0 || process == (uint)Environment.ProcessId || !GetWindowRect(handle, out WindowRect rect))
+        {
+            return (null, false);
+        }
+        if (DwmGetWindowAttribute(handle, DWMWA_EXTENDED_FRAME_BOUNDS, out WindowRect visible, Marshal.SizeOf<WindowRect>()) == 0)
+        {
+            rect = visible;
+        }
+        Rectangle screen = Screen.FromHandle(handle).Bounds;
+        const int tolerance = 2;
+        bool fillsScreen = rect.Left <= screen.Left + tolerance && rect.Top <= screen.Top + tolerance &&
+            rect.Right >= screen.Right - tolerance && rect.Bottom >= screen.Bottom - tolerance;
+        return (rect, fillsScreen);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDesktopWindow();
+
+    [DllImport("user32.dll")]
+    private static extern nint GetShellWindow();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(nint windowHandle);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint windowHandle, out uint processId);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(nint window, int attribute, out WindowRect value, int valueSize);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
     private static extern int GetWindowLong(nint windowHandle, int index);

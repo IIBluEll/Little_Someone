@@ -1,8 +1,12 @@
 [
-  { "kind": "REST", "baseWeight": 45, "durationSeconds": 60 },
+  { "kind": "REST", "baseWeight": 45, "durationSeconds": 60, "everydaySeconds": 540 },
   { "kind": "WALK", "baseWeight": 35, "durationSeconds": 8 },
-  { "kind": "PLAY", "baseWeight": 30, "durationSeconds": 5 },
-  { "kind": "SLEEP", "baseWeight": 12, "durationSeconds": 75 },
-  { "kind": "DRAW", "baseWeight": 32, "durationSeconds": 22 },
-  { "kind": "GARDEN", "baseWeight": 30, "durationSeconds": 18 }
+  { "kind": "PLAY", "baseWeight": 30, "durationSeconds": 5, "everydaySeconds": 150 },
+  { "kind": "SLEEP", "baseWeight": 12, "durationSeconds": 75, "everydaySeconds": 420 },
+  { "kind": "DRAW", "baseWeight": 32, "durationSeconds": 22, "everydaySeconds": 60 },
+  { "kind": "GARDEN", "baseWeight": 30, "durationSeconds": 18, "everydaySeconds": 55 },
+  { "kind": "READ", "baseWeight": 25, "durationSeconds": 70, "everydaySeconds": 115 },
+  { "kind": "MUSIC", "baseWeight": 25, "durationSeconds": 45, "everydaySeconds": 90 },
+  { "kind": "GAME", "baseWeight": 24, "durationSeconds": 35, "everydaySeconds": 60 },
+  { "kind": "CRAFT", "baseWeight": 23, "durationSeconds": 50, "everydaySeconds": 95 }
 ]
